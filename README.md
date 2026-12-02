@@ -84,6 +84,7 @@ hardcodes a model name that has since been renamed or retired.
 |---|---|
 | From image files | Tools → Photo to Flashcards → From image file(s)… |
 | From clipboard | `Ctrl+Shift+V`, or the menu |
+| Card Chat | `Ctrl+Shift+K`, or Tools → Photo to Flashcards → Card Chat |
 
 `Ctrl+Shift+V` is bound on Anki's main window only. Inside the editor (Add, Browse)
 the same keys still mean Anki's own "paste without formatting".
@@ -149,6 +150,20 @@ the note type you selected.
 Everything a review writes — new cards and updated ones — lands as one undoable
 batch (`Ctrl+Z`).
 
+### Card Chat
+
+Open **Tools → Photo to Flashcards → Card Chat** (`Ctrl+Shift+K`) to dock an AI
+study chat beside the reviewer. It automatically tracks the card you are looking
+at—including deck, tags, and up to 3 local card images—so you can ask follow-up
+questions without copy-pasting.
+
+- Before you flip a card, Gemini sees only the front so it won't accidentally
+  spoil the back; once you flip, the answer and extra fields are included
+  automatically.
+- Moving to the next card starts a fresh thread by default (toggle **Keep thread**
+  to carry the conversation across cards). Press `Enter` to send, `Shift+Enter`
+  for a newline, and `Esc` to return focus to the card.
+
 ## Layout
 
 ```
@@ -160,7 +175,8 @@ src/photo2cards/       the add-on — this is what gets zipped
 │  ├─ gemini.py        HTTP client + error mapping
 │  ├─ provider.py      backend selection (direct vs proxy)
 │  ├─ prompts.py       system prompt + response schema  ← iterate here
-│  ├─ models.py        Card / SourceImage / GenerationResult
+│  ├─ models.py        Card / SourceImage / GenerationResult / ChatMessage / CardContext
+│  ├─ chat.py          card-aware chat context, prompts, and markdown rendering
 │  ├─ dedupe.py        when two cards count as the same card
 │  ├─ render.py        composes the note back, and takes it apart again
 │  ├─ anchors.py       finds each card in the page text, draws the underlines
@@ -173,6 +189,7 @@ src/photo2cards/       the add-on — this is what gets zipped
 │  ├─ review.py        review-and-edit dialog
 │  ├─ dupes.py         "which version do you want" dialog
 │  ├─ newcard.py       "new card from selection" prompt
+│  ├─ chat.py          dockable Card Chat panel + reviewer hooks
 │  ├─ ops.py           QueryOp / CollectionOp wrappers
 │  └─ store.py         config read/write
 tests/                 pure-logic tests, no Anki needed

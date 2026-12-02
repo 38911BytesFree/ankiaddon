@@ -3,6 +3,21 @@
 Notable changes per release. Versions match `human_version` in
 `src/photo2cards/manifest.json` and the git tag.
 
+## v0.6.0 — 2026-12-02
+
+Added a card-aware AI study chat panel during review.
+
+### Added
+- **Card Chat dock (`Tools → Photo to Flashcards → Card Chat`, `Ctrl+Shift+K`).**
+  A dockable side panel that stays beside the reviewer and automatically receives
+  the active card's content, deck, tags, and up to 3 local card images.
+- **Spoiler-aware card context.** Before you flip a card, only the front/question
+  side is sent (with instructions not to reveal the answer unless asked); once
+  flipped, the back/answer and extra note fields are included automatically.
+- **Per-card or continuous chat.** Starts a fresh chat on each new card (or
+  when a card re-queues via *Again*), with a **Keep thread** toggle to preserve
+  conversation across cards and **Esc** to jump focus back to the card.
+
 ## v0.5.0 — 2026-11-24
 
 Security and stability hardening from an adversarial review, a card level

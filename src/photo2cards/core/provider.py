@@ -11,7 +11,7 @@ from typing import Callable, Protocol
 
 from .errors import ConfigError, ProviderError
 from .gemini import GeminiProvider
-from .models import Card, PageReading, SourceImage
+from .models import Card, CardContext, ChatMessage, PageReading, SourceImage
 from .prompts import DEFAULT_LEVEL
 
 
@@ -30,6 +30,13 @@ class Provider(Protocol):
         deck_hint: str = "",
         should_cancel: Callable[[], bool] | None = None,
     ) -> Card: ...
+
+    def chat(
+        self,
+        messages: list[ChatMessage],
+        card_context: CardContext | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> str: ...
 
 
 class ProxyProvider:
@@ -91,6 +98,14 @@ class ProxyProvider:
             "The proxy backend cannot write a card for an underlined passage yet. "
             "Type the question yourself instead."
         )
+
+    def chat(
+        self,
+        messages: list[ChatMessage],
+        card_context: CardContext | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> str:
+        raise ProviderError("The proxy backend does not support card chat yet.")
 
 
 def build_provider(config: dict) -> Provider:

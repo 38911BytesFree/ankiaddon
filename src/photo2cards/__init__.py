@@ -78,6 +78,10 @@ def on_settings() -> None:
 
 
 def _build_menu() -> None:
+    from .ui.chat import register_chat_hooks, toggle_chat_dock
+
+    register_chat_hooks()
+
     menu = mw.form.menuTools.addMenu("Photo to Flashcards")
 
     from_files = QAction("From image file(s)…", mw)
@@ -88,6 +92,24 @@ def _build_menu() -> None:
     from_clipboard.setShortcut(QKeySequence("Ctrl+Shift+V"))
     from_clipboard.triggered.connect(on_from_clipboard)
     menu.addAction(from_clipboard)
+
+    card_chat = QAction("Card Chat", mw)
+    card_chat.setCheckable(True)
+    card_chat.setShortcut(QKeySequence("Ctrl+Shift+K"))
+    visibility_wired = False
+
+    def on_card_chat(checked: bool) -> None:
+        nonlocal visibility_wired
+        if checked and not _ensure_configured():
+            card_chat.setChecked(False)
+            return
+        dock = toggle_chat_dock(checked)
+        if not visibility_wired:
+            dock.visibilityChanged.connect(card_chat.setChecked)
+            visibility_wired = True
+
+    card_chat.triggered.connect(on_card_chat)
+    menu.addAction(card_chat)
 
     menu.addSeparator()
 

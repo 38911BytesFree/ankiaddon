@@ -7,9 +7,10 @@ the collection goes through CollectionOp so it lands in the undo history.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from anki.collection import Collection, OpChanges, SearchNode
 from aqt import mw
@@ -18,7 +19,7 @@ from aqt.operations import CollectionOp, QueryOp
 from ..core.dedupe import normalize, normalize_plain
 from ..core.errors import Photo2CardsError
 from ..core.imaging import load_image_file
-from ..core.models import Card, GenerationResult, SourceImage
+from ..core.models import Card, CardContext, ChatMessage, GenerationResult, SourceImage
 from ..core.provider import build_provider
 from ..core.ratelimit import RateLimiter
 from ..core.render import build_back_field
@@ -338,3 +339,48 @@ def apply_review_op(
         return col.merge_undo_entries(undo_pos)
 
     CollectionOp(parent=parent or mw, op=work).success(on_success).run_in_background()
+
+
+_MAX_CHAT_IMAGES = 3
+
+
+def chat_in_background(
+    messages: list[ChatMessage],
+    card_context: CardContext | None,
+    on_done,
+    on_error,
+    *,
+    should_cancel=None,
+    parent=None,
+) -> None:
+    """Run one study-chat turn off the main thread without a blocking progress dialog."""
+    try:
+        config = get_config()
+        provider = build_provider(config)
+    except Exception as exc:  # noqa: BLE001
+        on_error(exc)
+        return
+
+    snapshot = list(messages)
+    max_edge = int(config.get("max_image_edge", 1600))
+    quality = int(config.get("jpeg_quality", 85))
+
+    def work(_col) -> str:
+        ctx = card_context
+        if ctx is not None and ctx.image_paths and not ctx.images:
+            loaded: list[SourceImage] = []
+            for path in ctx.image_paths[:_MAX_CHAT_IMAGES]:
+                if should_cancel is not None and should_cancel():
+                    raise InterruptedError("Cancelled")
+                with contextlib.suppress(Exception):
+                    data, mime = load_image_file(path, max_edge=max_edge, quality=quality)
+                    loaded.append(SourceImage(data=data, mime_type=mime, original_path=path))
+            ctx = replace(ctx, images=loaded)
+
+        return provider.chat(snapshot, card_context=ctx, should_cancel=should_cancel)
+
+    (
+        QueryOp(parent=parent or mw, op=work, success=on_done)
+        .failure(on_error)
+        .run_in_background()
+    )

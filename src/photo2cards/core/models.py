@@ -96,6 +96,31 @@ class GenerationResult:
         return not self.error
 
 
+@dataclass
+class ChatMessage:
+    """One turn in the card study chat."""
+
+    role: str  # "user" or "model"
+    text: str
+
+
+@dataclass
+class CardContext:
+    """Snapshot of the card the user is currently studying."""
+
+    card_id: int
+    note_id: int
+    deck_name: str = ""
+    notetype_name: str = ""
+    tags: list[str] = field(default_factory=list)
+    fields: list[tuple[str, str]] = field(default_factory=list)
+    question_html: str = ""
+    answer_html: str = ""
+    answer_shown: bool = False
+    image_paths: list[str] = field(default_factory=list)
+    images: list[SourceImage] = field(default_factory=list)
+
+
 def _same_source(a: SourceImage, b: SourceImage) -> bool:
     if a is b:
         return True

@@ -17,6 +17,7 @@ import re
 import time
 from typing import Callable
 
+from .chat import build_chat_contents, chat_system_prompt
 from .errors import (
     AuthError,
     BlockedError,
@@ -26,7 +27,7 @@ from .errors import (
     RecitationError,
     ResponseFormatError,
 )
-from .models import Card, PageReading, SourceImage
+from .models import Card, CardContext, ChatMessage, PageReading, SourceImage
 from .prompts import (
     CARD_SCHEMA,
     DEFAULT_LEVEL,
@@ -392,18 +393,32 @@ def _build_card_payload(
     }
 
 
-def _extract_text(body: dict) -> str:
-    """Pull the JSON string out of a generateContent reply, or explain why we can't."""
+def _build_chat_payload(
+    messages: list[ChatMessage],
+    card_context: CardContext | None,
+    level: str = DEFAULT_LEVEL,
+) -> dict:
+    """Multi-turn study chat payload with optional active card context and images."""
+    return {
+        "systemInstruction": {"parts": [{"text": chat_system_prompt(card_context, level)}]},
+        "contents": build_chat_contents(
+            messages, card_context.images if card_context is not None else None
+        ),
+    }
+
+
+def _extract_text(body: dict, *, source_noun: str = "image") -> str:
+    """Pull the text string out of a generateContent reply, or explain why we can't."""
     feedback = body.get("promptFeedback") or {}
     if feedback.get("blockReason"):
         raise BlockedError(
-            f"The image was blocked by Google's safety filters "
+            f"The {source_noun} was blocked by Google's safety filters "
             f"(reason: {feedback['blockReason']})."
         )
 
     candidates = body.get("candidates") or []
     if not candidates:
-        raise ResponseFormatError("Google returned no candidates for this image.")
+        raise ResponseFormatError(f"Google returned no candidates for this {source_noun}.")
 
     candidate = candidates[0]
     finish = candidate.get("finishReason", "")
@@ -415,9 +430,13 @@ def _extract_text(body: dict) -> str:
             "copyrighted material."
         )
     if finish == "MAX_TOKENS":
+        if source_noun == "image":
+            raise ResponseFormatError(
+                "The reply was cut off before it was complete. This page is unusually "
+                "dense — try cropping it into sections."
+            )
         raise ResponseFormatError(
-            "The reply was cut off before it was complete. This page is unusually "
-            "dense — try cropping it into sections."
+            "The reply was cut off before it was complete. Try asking a more focused question."
         )
 
     parts = (candidate.get("content") or {}).get("parts") or []
@@ -545,3 +564,18 @@ class GeminiProvider:
             should_cancel=should_cancel,
         )
         return parse_single_card(_extract_text(body), passage)
+
+    def chat(
+        self,
+        messages: list[ChatMessage],
+        card_context: CardContext | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> str:
+        """Send a multi-turn study chat request with optional active card context."""
+        body = _post(
+            self._url,
+            self.api_key,
+            _build_chat_payload(messages, card_context, self.level),
+            should_cancel=should_cancel,
+        )
+        return _extract_text(body, source_noun="message")
