@@ -101,33 +101,41 @@ attachment for the whole batch or check the "Photo" column for specific cards
 (such as diagrams). Attached photos are kept inside a collapsible "Source photo"
 disclosure on the card so they never clutter normal review.
 
-### The page view
+### The page view (Picture & Text)
 
-Beside the table, each photo is shown as text: Gemini transcribes the page, and
-every card that will be added is underlined where it came from.
+Beside the table, each photo can be viewed either directly as an interactive
+**Picture** (default) or as its **Text** transcription, using the toggle at the
+top of the panel:
 
 - An underline in **blue** is the card's answer, found on the page word for
   word. When the answer is not printed on the page as written, the passage it
   came from is underlined in **amber** instead. A card that cannot be matched to
-  the text at all is still in the table, and the panel says how many.
-- **Click an underline** to see its question and answer. Selecting a row in the
-  table does the reverse, turning to that photo and scrolling to its underline.
+  the view is still in the table, and the status line says how many.
+- **Click an underline** (on either the picture or the transcript) to see its
+  question and answer. Selecting a row in the table does the reverse, turning to
+  that photo and scrolling to its underline.
 - **Remove card** (or right-click an underline) unticks the card, and its
   underline disappears. Tick it again in the table to bring both back.
-- **Select text and choose *New card from selection…*** to add a card. The
-  selection becomes the answer. Leave the question blank and Gemini writes one,
-  which takes one short text-only request with no photo resent. Or type your own
-  question and no request is made.
+- **Create a card by underlining:**
+  - In **Picture** view, drag under a line of text or drag a box around a
+    passage, equation, or diagram label. Leave the question/answer blank to let
+    Gemini read the marked region on the page, or fill in both to add without an
+    API call. Use `Pan` or `Ctrl+Scroll` to navigate zoomed-in pages.
+  - In **Text** view, select text and choose *New card from selection…*. Leave
+    the question blank for Gemini to write one (text-only request), or type your
+    own question with no request made.
 
-Each photo also gets a short **summary** of what the page teaches, shown above
-its text and editable there. When *Attach page summary* is ticked (the default),
-every card from that page carries it in a collapsible "Page summary" section on
-the back, so months later you can recall the context of a card. The summary is
-generated, unlike the source quote, so check it before adding.
+An **Overall summary** of the uploaded batch sits below the table and can be
+edited before adding. When *Save summary to deck description* is ticked (the
+default, stored as `attach_deck_summary`), it is appended to the selected deck's
+description as a dated, collapsible section—preserving any previous summaries in
+existing decks—and you can also create a fresh deck or subdeck right from the
+**New deck…** button.
 
 Google sometimes refuses to reproduce a published page verbatim. When that
 happens the add-on asks again without the transcription. You still get the
-cards and the summary, and the page view says the text was withheld.
+cards, picture underlines, and summary, while the Text view notes that the
+transcript was withheld.
 
 ### Duplicates
 
@@ -154,8 +162,8 @@ batch (`Ctrl+Z`).
 
 Open **Tools → Photo to Flashcards → Card Chat** (`Ctrl+Shift+K`) to dock an AI
 study chat beside the reviewer. It automatically tracks the card you are looking
-at—including deck, tags, and up to 3 local card images—so you can ask follow-up
-questions without copy-pasting.
+at—including deck, deck summary, tags, and up to 3 local card images—so you can
+ask follow-up questions without copy-pasting.
 
 - Before you flip a card, Gemini sees only the front so it won't accidentally
   spoil the back; once you flip, the answer and extra fields are included
@@ -187,6 +195,7 @@ src/photo2cards/       the add-on — this is what gets zipped
 │  ├─ setup.py         settings / first-run dialog
 │  ├─ capture.py       file picker, clipboard
 │  ├─ review.py        review-and-edit dialog
+│  ├─ picture.py       interactive zoomable photo canvas with underlines
 │  ├─ dupes.py         "which version do you want" dialog
 │  ├─ newcard.py       "new card from selection" prompt
 │  ├─ chat.py          dockable Card Chat panel + reviewer hooks

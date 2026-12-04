@@ -18,7 +18,8 @@ _STYLE_SCRIPT_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1>", re.IGNORECASE 
 _SOUND_RE = re.compile(r"\[sound:[^\]]*\]")
 _CLOZE_RE = re.compile(r"\{\{c\d+::(.*?)(?:::(.*?))?\}\}", re.DOTALL)
 _BLOCK_END_RE = re.compile(
-    r"<(?:br\s*/?|/(?:p|div|li|tr|h[1-6]|blockquote|section))>", re.IGNORECASE
+    r"<(?:br\s*/?|/(?:p|div|li|tr|h[1-6]|blockquote|section|summary|details))>",
+    re.IGNORECASE,
 )
 _CELL_SEP_RE = re.compile(r"</(?:td|th)>", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[a-zA-Z/!][^>]*>")
@@ -114,6 +115,9 @@ def format_card_preview(context: CardContext | None, max_len: int = 80) -> str:
     return single_line
 
 
+_MAX_DECK_SUMMARY_CHARS = 4000
+
+
 def card_context_block(context: CardContext) -> str:
     """Format the active flashcard as structured context for the system prompt.
 
@@ -123,6 +127,11 @@ def card_context_block(context: CardContext) -> str:
     lines: list[str] = ["## Current flashcard"]
     if context.deck_name:
         lines.append(f"Deck: {context.deck_name}")
+    if context.deck_summary.strip():
+        summary = context.deck_summary.strip()
+        if len(summary) > _MAX_DECK_SUMMARY_CHARS:
+            summary = "…\n" + summary[-_MAX_DECK_SUMMARY_CHARS:].lstrip()
+        lines.append(f"Deck summary / study context:\n{summary}")
     if context.notetype_name:
         lines.append(f"Note type: {context.notetype_name}")
     if context.tags:

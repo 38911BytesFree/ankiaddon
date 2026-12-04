@@ -3,6 +3,36 @@
 Notable changes per release. Versions match `human_version` in
 `src/photo2cards/manifest.json` and the git tag.
 
+## v0.7.0 — 2026-12-04
+
+Added interactive on-picture underlining in the review dialog and moved batch
+summaries to the target deck's description.
+
+### Added
+- **Picture / Text view toggle in the review dialog.** Each uploaded photo can
+  now be reviewed directly on the image (**Picture**, default) or in the
+  verbatim transcript (**Text**), with zoom (`-` / `Fit` / `+` / `Ctrl+Scroll`)
+  and `Underline` / `Pan` tools.
+- **On-picture underlines and drag-to-create cards.** Gemini returns normalized
+  bounding boxes for each card's answer or source passage so underlines appear
+  directly on the photo. Clicking an underline selects its card, right-clicking
+  removes it, and dragging across text, equations, or diagrams on the photo
+  opens a preview dialog to create a new card (either letting Gemini read the
+  marked region or typing your own question and answer).
+- **Overall upload summary saved to the deck description.** Multi-photo batches
+  are synthesized into a single editable overview and appended to the target
+  deck's description as a dated, collapsible section (stored as
+  `attach_deck_summary`, migrating legacy `attach_page_summary`).
+- **New deck… button in the review dialog.** Create a new deck or subdeck
+  (`Course::Lecture 1`) directly before adding cards.
+- **Deck summary context in Card Chat.** Card Chat now receives the current
+  deck's description as study context alongside the active card.
+
+### Changed
+- Summaries are no longer attached to individual cards' back fields (`Page
+  summary` disclosure removed on new cards; duplicate stripping remains
+  backward-compatible with existing cards).
+
 ## v0.6.0 — 2026-12-02
 
 Added a card-aware AI study chat panel during review.

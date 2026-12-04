@@ -112,6 +112,13 @@ Copy the exact text from the page that this card tests, verbatim. The student is
 shown this to check your work against the page. If the card comes from a diagram,
 a table, or handwriting rather than running text, quote the labels or cell values
 you read.{quote_from_transcript}
+
+## boxes
+
+For each card, return `boxes`: one or more `[ymin, xmin, ymax, xmax]` bounding
+boxes on a 0–1000 scale (top, left, bottom, right) locating the card's exact
+`back` answer on the image (or its `source_quote` if the answer is paraphrased).
+Use one box per line when the passage wraps across multiple lines.
 {transcript_section}
 ## summary
 
@@ -206,9 +213,21 @@ _CARD_PROPERTIES = {
         "type": "STRING",
         "description": "Verbatim text from the image this card is based on.",
     },
+    "boxes": {
+        "type": "ARRAY",
+        "items": {
+            "type": "ARRAY",
+            "items": {"type": "INTEGER"},
+        },
+        "description": (
+            "List of [ymin, xmin, ymax, xmax] bounding boxes (0-1000 scale) "
+            "locating the answer on the page (or source_quote if paraphrased). "
+            "Use one box per line for wrapped text."
+        ),
+    },
 }
 
-_CARD_ORDER = ["front", "back", "explanation", "tags", "source_quote"]
+_CARD_ORDER = ["front", "back", "explanation", "tags", "source_quote", "boxes"]
 
 
 def response_schema(transcribe: bool = True) -> dict:
@@ -297,4 +316,110 @@ CARD_SCHEMA = {
     "properties": {k: _CARD_PROPERTIES[k] for k in ("front", "back", "explanation", "tags")},
     "required": ["front", "back", "explanation", "tags"],
     "propertyOrdering": ["front", "back", "explanation", "tags"],
+}
+
+
+# --- one card from a region marked on the image ------------------------------
+
+_IMAGE_CARD_PROMPT_TEMPLATE = """\
+You write one flashcard for {reader}.
+
+You are given a study page image where the student marked a specific passage,
+term, equation, or diagram label with a bright red underline or box. The student
+wants to be tested on the content inside or directly above that red mark.
+
+- Read the marked part carefully using the rest of the page for context.
+- If the student supplied a question, write the exact answer from the marked
+  region; otherwise write a clear, self-contained recall question whose answer is
+  the marked content (or the shortest part of it that fully answers the question).
+- Copy the answer and `source_quote` verbatim as printed/written on the page.
+- Never refer to "the red mark", "the underlined part", "the diagram", or "the page".
+- Avoid yes/no and true/false questions.
+- Pitch the card at {depth}.
+- Explanation: one or two sentences on why the answer is correct, or "" if
+  self-explanatory.
+- Tags: 2 to 4 lowercase topic tags, underscores instead of spaces.
+"""
+
+
+def image_card_system_prompt(level: str = DEFAULT_LEVEL) -> str:
+    """System prompt for writing a single card from a marked region on an image."""
+    spec = _level(level)
+    return _IMAGE_CARD_PROMPT_TEMPLATE.format(
+        reader=spec["reader"], depth=spec["depth"]
+    )
+
+
+def image_card_instruction(
+    deck_hint: str = "", question_hint: str = "", is_line: bool = True
+) -> str:
+    """Per-request instruction accompanying an image with a marked red region."""
+    parts: list[str] = []
+    if deck_hint.strip():
+        parts.append(f"The card is going into the deck '{deck_hint.strip()}'.")
+    mark_kind = "underlined in red" if is_line else "highlighted inside the red box"
+    if question_hint.strip():
+        parts.append(
+            f"The student wants to ask: \"{question_hint.strip()}\"\n"
+            f"Extract the answer from the content {mark_kind} on the image."
+        )
+    else:
+        parts.append(f"Write one flashcard for the content {mark_kind} on the image.")
+    return "\n\n".join(parts)
+
+
+_IMAGE_CARD_ORDER = ["front", "back", "explanation", "tags", "source_quote"]
+IMAGE_CARD_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {k: _CARD_PROPERTIES[k] for k in _IMAGE_CARD_ORDER},
+    "required": list(_IMAGE_CARD_ORDER),
+    "propertyOrdering": list(_IMAGE_CARD_ORDER),
+}
+
+
+# --- batch overall summary ---------------------------------------------------
+
+_BATCH_SUMMARY_TEMPLATE = """\
+You write a concise study overview for {reader}.
+
+You are given per-page summaries from a set of study pages uploaded together.
+Synthesize them into a single cohesive summary of the whole uploaded material:
+
+- 3 to 6 sentences covering the overarching topic, main themes, and key takeaways.
+- Merge overlapping points across pages without repeating page-by-page boilerplate.
+- Use only facts present in the page summaries; add no outside information.
+- Write in the language of the summaries.
+"""
+
+
+def batch_summary_system_prompt(level: str = DEFAULT_LEVEL) -> str:
+    """System prompt for synthesizing multiple page summaries into one overview."""
+    spec = _level(level)
+    return _BATCH_SUMMARY_TEMPLATE.format(reader=spec["reader"])
+
+
+def batch_summary_instruction(
+    summaries: list[tuple[str, str]], deck_hint: str = ""
+) -> str:
+    """Per-request text listing each page's summary."""
+    lines: list[str] = []
+    if deck_hint.strip():
+        lines.append(f"Target deck: '{deck_hint.strip()}'.\n")
+    for idx, (name, text) in enumerate(summaries, start=1):
+        label = name or f"Page {idx}"
+        lines.append(f"### {label}\n{text.strip()}")
+    lines.append("\nWrite one cohesive overall summary for all of this material.")
+    return "\n\n".join(lines)
+
+
+BATCH_SUMMARY_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "summary": {
+            "type": "STRING",
+            "description": "A cohesive 3 to 6 sentence overall summary of the batch.",
+        }
+    },
+    "required": ["summary"],
+    "propertyOrdering": ["summary"],
 }

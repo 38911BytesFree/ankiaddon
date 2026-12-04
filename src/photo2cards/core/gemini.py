@@ -27,12 +27,18 @@ from .errors import (
     RecitationError,
     ResponseFormatError,
 )
-from .models import Card, CardContext, ChatMessage, PageReading, SourceImage
+from .models import Card, CardContext, ChatMessage, PageReading, SourceImage, TextBox
 from .prompts import (
+    BATCH_SUMMARY_SCHEMA,
     CARD_SCHEMA,
     DEFAULT_LEVEL,
+    IMAGE_CARD_SCHEMA,
+    batch_summary_instruction,
+    batch_summary_system_prompt,
     card_instruction,
     card_system_prompt,
+    image_card_instruction,
+    image_card_system_prompt,
     response_schema,
     system_prompt,
     user_instruction,
@@ -393,6 +399,64 @@ def _build_card_payload(
     }
 
 
+def _build_image_card_payload(
+    marked_image: SourceImage,
+    deck_hint: str = "",
+    question_hint: str = "",
+    is_line: bool = True,
+    level: str = DEFAULT_LEVEL,
+) -> dict:
+    """Image request where the target region has been highlighted/underlined in red."""
+    return {
+        "systemInstruction": {"parts": [{"text": image_card_system_prompt(level)}]},
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "inline_data": {
+                            "mime_type": marked_image.mime_type,
+                            "data": base64.standard_b64encode(marked_image.data).decode(
+                                "ascii"
+                            ),
+                        }
+                    },
+                    {
+                        "text": image_card_instruction(
+                            deck_hint, question_hint, is_line=is_line
+                        )
+                    },
+                ],
+            }
+        ],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": IMAGE_CARD_SCHEMA,
+        },
+    }
+
+
+def _build_batch_summary_payload(
+    summaries: list[tuple[str, str]],
+    deck_hint: str = "",
+    level: str = DEFAULT_LEVEL,
+) -> dict:
+    """Text-only request to synthesize per-page summaries into one batch overview."""
+    return {
+        "systemInstruction": {"parts": [{"text": batch_summary_system_prompt(level)}]},
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": batch_summary_instruction(summaries, deck_hint)}],
+            }
+        ],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": BATCH_SUMMARY_SCHEMA,
+        },
+    }
+
+
 def _build_chat_payload(
     messages: list[ChatMessage],
     card_context: CardContext | None,
@@ -493,6 +557,25 @@ def parse_single_card(text: str, passage: str) -> Card:
     return card
 
 
+def parse_image_card(text: str, boxes: list[TextBox]) -> Card:
+    """Parse a one-card reply from an image underline, anchoring it at `boxes`."""
+    card = Card.from_json(_load_object(text))
+    if not card.is_usable():
+        raise ResponseFormatError("The reply did not contain both a question and an answer.")
+    if not card.source_quote:
+        card.source_quote = card.back
+    if not card.boxes:
+        card.boxes = list(boxes)
+    return card
+
+
+def parse_batch_summary(text: str) -> str:
+    """Parse a synthesized overall summary reply."""
+    data = _load_object(text)
+    val = data.get("summary")
+    return val.strip() if isinstance(val, str) else ""
+
+
 class GeminiProvider:
     """Talks to Google directly using the user's own key."""
 
@@ -564,6 +647,50 @@ class GeminiProvider:
             should_cancel=should_cancel,
         )
         return parse_single_card(_extract_text(body), passage)
+
+    def write_card_from_image(
+        self,
+        marked_image: SourceImage,
+        boxes: list[TextBox],
+        deck_hint: str = "",
+        question_hint: str = "",
+        is_line: bool = True,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> Card:
+        """Write one card for a region marked in red on `marked_image`."""
+        body = _post(
+            self._url,
+            self.api_key,
+            _build_image_card_payload(
+                marked_image,
+                deck_hint=deck_hint,
+                question_hint=question_hint,
+                is_line=is_line,
+                level=self.level,
+            ),
+            should_cancel=should_cancel,
+        )
+        return parse_image_card(_extract_text(body), boxes)
+
+    def summarize_batch(
+        self,
+        summaries: list[tuple[str, str]],
+        deck_hint: str = "",
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> str:
+        """Combine multiple page summaries into a single cohesive batch summary."""
+        non_empty = [(name, text.strip()) for name, text in summaries if text.strip()]
+        if not non_empty:
+            return ""
+        if len(non_empty) == 1:
+            return non_empty[0][1]
+        body = _post(
+            self._url,
+            self.api_key,
+            _build_batch_summary_payload(non_empty, deck_hint=deck_hint, level=self.level),
+            should_cancel=should_cancel,
+        )
+        return parse_batch_summary(_extract_text(body, source_noun="summary"))
 
     def chat(
         self,

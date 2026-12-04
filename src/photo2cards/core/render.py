@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import re
+from datetime import date
 
 #: Inline styles, because the add-on writes into whatever note type the user
 #: picked and cannot rely on that type's stylesheet. `rgba` grey and `opacity`
@@ -158,3 +159,51 @@ def split_back_field(back: str) -> tuple[str, str]:
 def answer_of(back: str) -> str:
     """The answer portion of a stored back field, decorations removed."""
     return split_back_field(back)[0]
+
+
+def format_deck_summary_section(
+    summary: str,
+    *,
+    date_str: str | None = None,
+    source_names: list[str] | None = None,
+) -> str:
+    """Render an uploaded batch's overall summary as a dated collapsible block."""
+    cleaned = summary.strip()
+    if not cleaned:
+        return ""
+    stamp = (date_str or date.today().isoformat()).strip()
+    label = f"Summary — {stamp}"
+    names = [n.strip() for n in (source_names or []) if n and n.strip()]
+    if names:
+        if len(names) == 1:
+            label = f"{label} ({names[0]})"
+        elif len(names) <= 3:
+            label = f"{label} ({', '.join(names)})"
+        else:
+            label = f"{label} ({len(names)} pages)"
+    body = html.escape(cleaned, quote=False).replace("\n", "<br>")
+    return (
+        f'<details style="{_DETAILS_STYLE}">'
+        f'<summary style="{_SUMMARY_STYLE}">{html.escape(label, quote=False)}</summary>'
+        f'<div style="{_PAGE_SUMMARY_STYLE}">{body}</div>'
+        f"</details>"
+    )
+
+
+def append_deck_summary(
+    existing_desc: str,
+    summary: str,
+    *,
+    date_str: str | None = None,
+    source_names: list[str] | None = None,
+) -> str:
+    """Append a dated collapsible summary section to an existing deck description."""
+    section = format_deck_summary_section(
+        summary, date_str=date_str, source_names=source_names
+    )
+    if not section:
+        return existing_desc or ""
+    existing = (existing_desc or "").strip()
+    if not existing:
+        return section
+    return f"{existing}\n{section}"

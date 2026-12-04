@@ -6,6 +6,31 @@ import re
 from dataclasses import dataclass, field
 
 
+@dataclass(frozen=True)
+class TextBox:
+    """Normalized [0..1000] bounding box on a SourceImage: `(ymin, xmin, ymax, xmax)`."""
+
+    ymin: int
+    xmin: int
+    ymax: int
+    xmax: int
+
+    @classmethod
+    def from_raw(cls, raw: object) -> TextBox | None:
+        """Parse `[ymin, xmin, ymax, xmax]` clamped to 0..1000, or None if invalid."""
+        if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+            return None
+        coords: list[int] = []
+        for item in raw:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                return None
+            coords.append(max(0, min(1000, int(round(item)))))
+        ymin, xmin, ymax, xmax = coords
+        if ymax <= ymin or xmax <= xmin:
+            return None
+        return cls(ymin=ymin, xmin=xmin, ymax=ymax, xmax=xmax)
+
+
 @dataclass
 class Card:
     """One proposed flashcard, before the user has approved it."""
@@ -18,9 +43,8 @@ class Card:
     #: common case is "accept everything".
     selected: bool = True
     explanation: str = ""
-    #: The summary of the page this card came from. Not part of the model's card
-    #: output: the review dialog fills it in from the page, as the user left it.
-    page_summary: str = ""
+    #: Normalized bounding boxes locating this card on its source image.
+    boxes: list[TextBox] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, raw: dict) -> Card:
@@ -39,12 +63,21 @@ class Card:
                     if cleaned:
                         tags.append(cleaned)
 
+        raw_boxes = raw.get("boxes")
+        boxes: list[TextBox] = []
+        if isinstance(raw_boxes, list):
+            for entry in raw_boxes:
+                box = TextBox.from_raw(entry)
+                if box is not None:
+                    boxes.append(box)
+
         return cls(
             front=_get_str("front"),
             back=_get_str("back"),
             tags=tags,
             source_quote=_get_str("source_quote"),
             explanation=_get_str("explanation"),
+            boxes=boxes,
         )
 
     def is_usable(self) -> bool:
@@ -111,6 +144,7 @@ class CardContext:
     card_id: int
     note_id: int
     deck_name: str = ""
+    deck_summary: str = ""
     notetype_name: str = ""
     tags: list[str] = field(default_factory=list)
     fields: list[tuple[str, str]] = field(default_factory=list)

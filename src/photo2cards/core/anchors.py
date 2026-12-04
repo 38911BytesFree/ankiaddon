@@ -20,6 +20,8 @@ import html
 import re
 from dataclasses import dataclass
 
+from .models import TextBox
+
 #: Characters a model and a transcription may use interchangeably.
 _EQUIVALENT = {
     **{c: "['‘’‛`´]" for c in "'‘’‛`´"},
@@ -239,3 +241,80 @@ def render_page(
         out.append(f'<a href="{card_href(cid)}" style="{";".join(styles)}">{text}</a>')
 
     return f'<div style="white-space:pre-wrap">{"".join(out)}</div>'
+
+
+# --- image coordinates ---------------------------------------------------------
+
+
+def is_exact_match(answer: str, quote: str) -> bool:
+    """True when `answer` appears verbatim inside `quote` (ignoring case/spaces)."""
+    target = _clean_answer(answer)
+    if not target or not quote.strip():
+        return False
+    return bool(_matches(quote, target))
+
+
+def box_to_pixel_rect(
+    box: TextBox, width: int, height: int
+) -> tuple[float, float, float, float]:
+    """Convert normalized 0..1000 `TextBox` to `(x, y, w, h)` in image pixels."""
+    if width <= 0 or height <= 0:
+        return (0.0, 0.0, 0.0, 0.0)
+    x1 = box.xmin * width / 1000.0
+    x2 = box.xmax * width / 1000.0
+    y1 = box.ymin * height / 1000.0
+    y2 = box.ymax * height / 1000.0
+    return (x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1))
+
+
+def drag_to_text_box(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    width: int,
+    height: int,
+) -> tuple[TextBox, bool] | None:
+    """Turn a pixel drag on an image into `(TextBox, is_line)` or None if too small.
+
+    A flat horizontal drag acts as an underline: the box covers a single-line
+    band immediately above the drawn line. A taller drag acts as a region box.
+    """
+    if width <= 0 or height <= 0:
+        return None
+
+    cx0 = max(0.0, min(float(width), x0))
+    cx1 = max(0.0, min(float(width), x1))
+    cy0 = max(0.0, min(float(height), y0))
+    cy1 = max(0.0, min(float(height), y1))
+
+    dx = abs(cx1 - cx0)
+    dy = abs(cy1 - cy0)
+    min_click = max(12.0, min(width, height) * 0.01)
+    if dx < min_click and dy < min_click:
+        return None
+
+    line_threshold = max(18.0, height * 0.022)
+    left, right = min(cx0, cx1), max(cx0, cx1)
+    if right - left < min_click:
+        return None
+
+    if dy < line_threshold:
+        is_line = True
+        y_line = (cy0 + cy1) / 2.0
+        band = max(24.0, height * 0.035)
+        pad_below = max(4.0, height * 0.005)
+        top = max(0.0, y_line - band)
+        bottom = min(float(height), y_line + pad_below)
+    else:
+        is_line = False
+        top, bottom = min(cy0, cy1), max(cy0, cy1)
+
+    if bottom <= top:
+        return None
+
+    ymin = max(0, min(999, int(round(top * 1000.0 / height))))
+    ymax = max(ymin + 1, min(1000, int(round(bottom * 1000.0 / height))))
+    xmin = max(0, min(999, int(round(left * 1000.0 / width))))
+    xmax = max(xmin + 1, min(1000, int(round(right * 1000.0 / width))))
+    return TextBox(ymin=ymin, xmin=xmin, ymax=ymax, xmax=xmax), is_line

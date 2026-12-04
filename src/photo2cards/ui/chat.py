@@ -24,6 +24,7 @@ from aqt.qt import (
 )
 
 from ..core.chat import (
+    clean_card_html,
     extract_image_filenames,
     format_card_preview,
     markdown_to_html,
@@ -45,10 +46,15 @@ def build_card_context(card, *, answer_shown: bool) -> CardContext | None:
         return None
 
     deck_name = ""
+    deck_summary = ""
     try:
         deck_name = mw.col.decks.name(card.did)
+        deck = mw.col.decks.get(card.did)
+        if deck:
+            deck_summary = clean_card_html(deck.get("desc", ""))
     except Exception:  # noqa: BLE001
         deck_name = ""
+        deck_summary = ""
 
     note = card.note()
     notetype = note.note_type()
@@ -82,6 +88,7 @@ def build_card_context(card, *, answer_shown: bool) -> CardContext | None:
         card_id=int(card.id),
         note_id=int(note.id),
         deck_name=deck_name,
+        deck_summary=deck_summary,
         notetype_name=notetype_name,
         tags=tags,
         fields=fields,

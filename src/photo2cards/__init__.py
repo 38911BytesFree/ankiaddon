@@ -39,8 +39,8 @@ def _run(images: list[SourceImage] | list[str] | list[SourceImage | str]) -> Non
     with contextlib.suppress(Exception):
         deck_hint = mw.col.decks.current()["name"]
 
-    def on_done(results: list[GenerationResult]) -> None:
-        show_review(results, deck_hint=deck_hint)
+    def on_done(results: list[GenerationResult], overall_summary: str = "") -> None:
+        show_review(results, deck_hint=deck_hint, overall_summary=overall_summary)
 
     try:
         generate_in_background(images, deck_hint, on_done)

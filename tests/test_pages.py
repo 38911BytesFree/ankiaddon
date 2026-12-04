@@ -11,9 +11,12 @@ from core.anchors import (
     EXACT_COLOR,
     QUOTE_COLOR,
     Anchor,
+    box_to_pixel_rect,
     card_href,
     card_id_from_href,
+    drag_to_text_box,
     find_anchor,
+    is_exact_match,
     locate,
     render_page,
 )
@@ -21,16 +24,31 @@ from core.config import coerce_config
 from core.errors import BlockedError, RecitationError, ResponseFormatError
 from core.gemini import (
     GeminiProvider,
+    _build_batch_summary_payload,
     _build_card_payload,
+    _build_image_card_payload,
     _build_payload,
     _extract_text,
+    parse_batch_summary,
+    parse_image_card,
     parse_page,
     parse_single_card,
 )
-from core.models import SourceImage
-from core.prompts import CARD_SCHEMA, response_schema, system_prompt
+from core.models import Card, SourceImage, TextBox
+from core.prompts import (
+    BATCH_SUMMARY_SCHEMA,
+    CARD_SCHEMA,
+    IMAGE_CARD_SCHEMA,
+    response_schema,
+    system_prompt,
+)
 from core.provider import ProxyProvider
-from core.render import build_back_field, split_back_field
+from core.render import (
+    append_deck_summary,
+    build_back_field,
+    format_deck_summary_section,
+    split_back_field,
+)
 
 PAGE = (
     "Cell Biology\n"
@@ -394,6 +412,167 @@ def test_split_strips_summary_and_photo_together():
     assert split_back_field(back) == ("A", "Q")
 
 
-def test_config_attach_page_summary_defaults_on_and_coerces():
-    assert coerce_config({})["attach_page_summary"] is True
-    assert coerce_config({"attach_page_summary": "no"})["attach_page_summary"] is False
+def test_config_attach_deck_summary_defaults_on_and_coerces():
+    assert coerce_config({})["attach_deck_summary"] is True
+    assert coerce_config({"attach_deck_summary": "no"})["attach_deck_summary"] is False
+    assert coerce_config({"attach_page_summary": False})["attach_deck_summary"] is False
+
+
+# --- image bounding boxes & drag gestures ---------------------------------------
+
+
+def test_textbox_from_raw_clamps_and_rejects_invalid():
+    assert TextBox.from_raw([-10, 50.4, 200, 1050]) == TextBox(0, 50, 200, 1000)
+    assert TextBox.from_raw([100, 100, 100, 200]) is None
+    assert TextBox.from_raw([100, 200, 50, 300]) is None
+    assert TextBox.from_raw([True, 0, 10, 10]) is None
+    assert TextBox.from_raw("bad") is None
+
+
+def test_card_from_json_parses_valid_boxes():
+    card = Card.from_json(
+        {
+            "front": "Q",
+            "back": "A",
+            "boxes": [[10, 20, 30, 40], "bad", [50, 50, 50, 80]],
+        }
+    )
+    assert card.boxes == [TextBox(10, 20, 30, 40)]
+
+
+def test_is_exact_match_handles_punctuation_and_case():
+    assert is_exact_match("Photosynthesis.", "Plants make glucose by photosynthesis.")
+    assert not is_exact_match("Chemical energy", "Plants make glucose by photosynthesis.")
+
+
+def test_box_to_pixel_rect_scales_normalized_coords():
+    assert box_to_pixel_rect(TextBox(100, 200, 300, 500), 1000, 800) == (
+        200.0,
+        80.0,
+        300.0,
+        160.0,
+    )
+
+
+def test_drag_to_text_box_distinguishes_click_underline_and_box():
+    assert drag_to_text_box(100, 100, 104, 102, 1000, 1000) is None
+
+    line_res = drag_to_text_box(100, 400, 350, 404, 1000, 1000)
+    assert line_res is not None
+    box, is_line = line_res
+    assert is_line is True
+    assert box.xmin == 100 and box.xmax == 350
+    assert box.ymin < 400 <= box.ymax
+
+    rect_res = drag_to_text_box(100, 200, 400, 320, 1000, 1000)
+    assert rect_res is not None
+    rect_box, is_line = rect_res
+    assert is_line is False
+    assert rect_box == TextBox(200, 100, 320, 400)
+
+
+# --- image card & batch summary -------------------------------------------------
+
+
+def test_schema_includes_boxes_and_prompt_explains_them():
+    schema = response_schema()
+    card_props = schema["properties"]["cards"]["items"]["properties"]
+    assert "boxes" in card_props
+    assert "## boxes" in system_prompt()
+
+
+def test_image_card_payload_and_parser(monkeypatch):
+    payload = _build_image_card_payload(
+        _IMAGE, deck_hint="Biology", question_hint="What produces ATP?", is_line=True
+    )
+    parts = payload["contents"][0]["parts"]
+    assert "inline_data" in parts[0]
+    assert "Biology" in parts[1]["text"]
+    assert "What produces ATP?" in parts[1]["text"]
+    assert payload["generationConfig"]["responseSchema"] is IMAGE_CARD_SCHEMA
+
+    box = TextBox(100, 200, 140, 500)
+    parsed = parse_image_card(
+        json.dumps({"front": "Q?", "back": "A", "source_quote": "A"}),
+        [box],
+    )
+    assert parsed.boxes == [box]
+
+    seen = {}
+
+    def fake_post(url, key, req_payload, **kwargs):
+        seen["payload"] = req_payload
+        return _ok(
+            json.dumps(
+                {
+                    "front": "What organelle?",
+                    "back": "Mitochondrion",
+                    "explanation": "",
+                    "tags": ["cell_biology"],
+                    "source_quote": "Mitochondrion",
+                }
+            )
+        )
+
+    monkeypatch.setattr(gemini, "_post", fake_post)
+    card = GeminiProvider("k", "gemini-x").write_card_from_image(_IMAGE, [box])
+    assert card.front == "What organelle?"
+    assert card.boxes == [box]
+
+
+def test_proxy_cannot_write_card_from_image():
+    from core.errors import ProviderError
+
+    with pytest.raises(ProviderError):
+        ProxyProvider("https://x", "t").write_card_from_image(_IMAGE, [TextBox(0, 0, 10, 10)])
+
+
+def test_batch_summary_single_and_multi(monkeypatch):
+    provider = GeminiProvider("k", "gemini-x")
+    assert provider.summarize_batch([("p1.jpg", "  ")], deck_hint="Bio") == ""
+    single = provider.summarize_batch([("p1.jpg", "Only page.")], deck_hint="Bio")
+    assert single == "Only page."
+
+    payload = _build_batch_summary_payload(
+        [("p1.jpg", "First page."), ("p2.jpg", "Second page.")], deck_hint="Bio"
+    )
+    assert payload["generationConfig"]["responseSchema"] is BATCH_SUMMARY_SCHEMA
+    assert parse_batch_summary(json.dumps({"summary": " Combined. "})) == "Combined."
+
+    monkeypatch.setattr(
+        gemini,
+        "_post",
+        lambda *a, **k: _ok(json.dumps({"summary": "Synthesized overview."})),
+    )
+    combined = provider.summarize_batch(
+        [("p1.jpg", "First page."), ("p2.jpg", "Second page.")], deck_hint="Bio"
+    )
+    assert combined == "Synthesized overview."
+
+
+def test_proxy_summarize_batch_joins_summaries():
+    joined = ProxyProvider("https://x", "t").summarize_batch(
+        [("p1.jpg", "One."), ("p2.jpg", "Two.")]
+    )
+    assert joined == "One.\n\nTwo."
+
+
+# --- deck summary formatting ----------------------------------------------------
+
+
+def test_format_and_append_deck_summary():
+    section = format_deck_summary_section(
+        "Line 1 <tag>\nLine 2",
+        date_str="2026-12-04",
+        source_names=["page1.jpg", "page2.jpg"],
+    )
+    assert "<details" in section
+    assert "Summary — 2026-12-04 (page1.jpg, page2.jpg)" in section
+    assert "Line 1 &lt;tag&gt;<br>Line 2" in section
+
+    first = append_deck_summary("", "Overview 1", date_str="2026-12-04")
+    second = append_deck_summary(first, "Overview 2", date_str="2026-12-05")
+    assert "Overview 1" in second
+    assert "Overview 2" in second
+    assert second.index("Overview 1") < second.index("Overview 2")
+    assert append_deck_summary("Existing", "   ") == "Existing"

@@ -74,6 +74,7 @@ def test_card_context_block_hides_back_before_flip():
         card_id=10,
         note_id=20,
         deck_name="Biology",
+        deck_summary="Summary — 2026-12-04\nCellular respiration overview.",
         notetype_name="Basic",
         tags=["cells"],
         fields=[
@@ -87,9 +88,15 @@ def test_card_context_block_hides_back_before_flip():
     )
     block = card_context_block(ctx)
     assert "What is ATP?" in block
+    assert "Cellular respiration overview." in block
     assert "Adenosine triphosphate" not in block
     assert "Secret" not in block
     assert "NOT flipped" in block
+
+
+def test_clean_card_html_separates_details_and_summary():
+    raw = "<details><summary>Summary — 2026-12-04</summary><div>Line one</div></details>"
+    assert clean_card_html(raw) == "Summary — 2026-12-04\nLine one"
 
 
 def test_card_context_block_includes_back_and_extra_fields_after_flip():

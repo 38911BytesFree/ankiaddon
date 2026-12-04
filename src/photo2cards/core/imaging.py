@@ -7,9 +7,12 @@ into a test venv, so this module stays unit-testable.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from .errors import ImageError
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .models import TextBox
 
 #: Anything the Qt image plugins read and Google accepts.
 SUPPORTED_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
@@ -125,3 +128,49 @@ def load_clipboard_image(max_edge: int = 1600, quality: int = 85) -> tuple[bytes
             "Copy a screenshot or a photo first, then try again."
         )
     return encode_qimage(image, max_edge, quality)
+
+
+def annotate_image_region(
+    image_bytes: bytes,
+    box: TextBox,
+    *,
+    is_line: bool = True,
+    quality: int = 85,
+) -> tuple[bytes, str]:
+    """Return a JPEG copy of `image_bytes` with `box` marked in vivid red.
+
+    Used when asking the model to turn a user-drawn underline/box on a photo
+    into a flashcard while retaining full-page context.
+    """
+    qt = _qt()
+    from PyQt6.QtCore import QRectF  # noqa: PLC0415
+    from PyQt6.QtGui import QColor, QPainter, QPen  # noqa: PLC0415
+
+    from .anchors import box_to_pixel_rect  # noqa: PLC0415
+
+    image = qt.QImage.fromData(image_bytes)
+    if image.isNull():
+        raise ImageError("The image could not be decoded for annotation.")
+
+    if image.format() != qt.QImage.Format.Format_RGB32:
+        image = image.convertToFormat(qt.QImage.Format.Format_RGB32)
+
+    x, y, w, h = box_to_pixel_rect(box, image.width(), image.height())
+    stroke = max(3.0, min(image.width(), image.height()) * 0.0045)
+
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(229, 57, 53), stroke)
+    painter.setPen(pen)
+
+    painter.fillRect(QRectF(x, y, w, h), QColor(229, 57, 53, 35))
+    if is_line:
+        y_line = y + h - max(1.0, stroke * 0.5)
+        painter.drawLine(
+            int(round(x)), int(round(y_line)), int(round(x + w)), int(round(y_line))
+        )
+    else:
+        painter.drawRect(QRectF(x, y, w, h))
+
+    painter.end()
+    return encode_qimage(image, max_edge=max(image.width(), image.height()), quality=quality)

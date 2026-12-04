@@ -11,7 +11,7 @@ from typing import Callable, Protocol
 
 from .errors import ConfigError, ProviderError
 from .gemini import GeminiProvider
-from .models import Card, CardContext, ChatMessage, PageReading, SourceImage
+from .models import Card, CardContext, ChatMessage, PageReading, SourceImage, TextBox
 from .prompts import DEFAULT_LEVEL
 
 
@@ -30,6 +30,23 @@ class Provider(Protocol):
         deck_hint: str = "",
         should_cancel: Callable[[], bool] | None = None,
     ) -> Card: ...
+
+    def write_card_from_image(
+        self,
+        marked_image: SourceImage,
+        boxes: list[TextBox],
+        deck_hint: str = "",
+        question_hint: str = "",
+        is_line: bool = True,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> Card: ...
+
+    def summarize_batch(
+        self,
+        summaries: list[tuple[str, str]],
+        deck_hint: str = "",
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> str: ...
 
     def chat(
         self,
@@ -98,6 +115,29 @@ class ProxyProvider:
             "The proxy backend cannot write a card for an underlined passage yet. "
             "Type the question yourself instead."
         )
+
+    def write_card_from_image(
+        self,
+        marked_image: SourceImage,
+        boxes: list[TextBox],
+        deck_hint: str = "",
+        question_hint: str = "",
+        is_line: bool = True,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> Card:
+        raise ProviderError(
+            "The proxy backend cannot write a card from an image underline yet. "
+            "Type both the question and answer yourself instead."
+        )
+
+    def summarize_batch(
+        self,
+        summaries: list[tuple[str, str]],
+        deck_hint: str = "",
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> str:
+        parts = [text.strip() for _, text in summaries if text.strip()]
+        return "\n\n".join(parts)
 
     def chat(
         self,

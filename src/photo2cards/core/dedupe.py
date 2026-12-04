@@ -79,8 +79,10 @@ def collapse_identical(
 
         winner, winner_source = kept[key]
         if card.source_quote.strip() and card.source_quote != winner.source_quote:
-            winner = replace(winner, source_quote=card.source_quote)
+            winner = replace(winner, source_quote=card.source_quote, boxes=list(card.boxes))
             winner_source = source
+        elif not winner.boxes and card.boxes and source is winner_source:
+            winner = replace(winner, boxes=list(card.boxes))
         merged = list(winner.tags) + [t for t in card.tags if t not in winner.tags]
         kept[key] = (replace(winner, tags=merged), winner_source)
 

@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from aqt import mw
 from aqt.qt import (
     QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
     QColor,
     QComboBox,
@@ -33,17 +34,20 @@ from aqt.qt import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QMenu,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     Qt,
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
     QTextCursor,
     QTimer,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -55,23 +59,27 @@ from ..core.anchors import (
     Anchor,
     card_id_from_href,
     find_anchor,
+    is_exact_match,
     locate,
     render_page,
 )
 from ..core.dedupe import collapse_identical, group_by_front, identity, normalize
 from ..core.errors import Photo2CardsError
-from ..core.models import Card, GenerationResult, SourceImage, merge_results
+from ..core.models import Card, GenerationResult, SourceImage, TextBox, merge_results
 from ..core.render import split_back_field
 from .dupes import Conflict, resolve_duplicates
-from .newcard import ask_new_card
+from .newcard import ask_new_card, ask_new_card_from_image
 from .ops import (
     PendingAdd,
     PendingUpdate,
     apply_review_op,
     find_duplicate_note_ids,
     generate_in_background,
+    summarize_batch_in_background,
+    write_card_from_image_in_background,
     write_card_in_background,
 )
+from .picture import PicturePageView
 from .retry import prompt_retry_failed
 from .store import get_config, update_config
 
@@ -104,7 +112,7 @@ _NO_TRANSCRIPT = (
 
 @dataclass
 class _Page:
-    """One photo as the review shows it. `summary` holds the user's edits."""
+    """One photo as the review shows it."""
 
     source: SourceImage
     transcript: str
@@ -138,10 +146,11 @@ class ReviewDialog(QDialog):
         parent=None,
         *,
         deck_hint: str = "",
+        overall_summary: str = "",
     ) -> None:
         super().__init__(parent or mw)
         self.setWindowTitle("Review generated flashcards")
-        self.resize(1280, 760)
+        self.resize(1280, 780)
         self.config = get_config()
         self.deck_hint = deck_hint
 
@@ -152,10 +161,15 @@ class ReviewDialog(QDialog):
         self._page_of_source: dict[int, int] = {}
         self._register_pages(results)
         self._current_page = 0
+        self._loaded_picture_page = -1
         #: Set while the page view is the one changing the table's current row,
         #: so the page does not scroll away from where the user just clicked.
         self._row_from_page = False
         self._suspend_summary = False
+        self._summary_edited = False
+        self._overall_summary = (
+            overall_summary.strip() or self._fallback_overall_summary()
+        )
 
         pairs = [(card, result.source) for result in results for card in result.cards]
         # Overlapping photos of the same page are the normal way to use this, so
@@ -262,14 +276,51 @@ class ReviewDialog(QDialog):
         layout.addLayout(tools)
         self.table.itemChanged.connect(self._on_item_changed)
 
+        # --- overall summary (saved to target deck description) -------------
+        summary_box = QVBoxLayout()
+        summary_box.setSpacing(4)
+        summary_header = QHBoxLayout()
+        summary_header.addWidget(
+            QLabel("Overall summary (saved to target deck description):")
+        )
+        summary_header.addStretch(1)
+        self.summary_check = QCheckBox("Save summary to deck description")
+        self.summary_check.setToolTip(
+            "Append this overall summary as a dated, collapsible section in the "
+            "selected deck's description."
+        )
+        has_summary = bool(self._overall_summary)
+        self.summary_check.setEnabled(has_summary)
+        self.summary_check.setChecked(
+            has_summary and bool(self.config.get("attach_deck_summary", True))
+        )
+        summary_header.addWidget(self.summary_check)
+        summary_box.addLayout(summary_header)
+
+        self.summary_edit = QPlainTextEdit()
+        self.summary_edit.setPlaceholderText("No overall summary for this upload.")
+        self.summary_edit.setMaximumHeight(68)
+        self._suspend_summary = True
+        try:
+            self.summary_edit.setPlainText(self._overall_summary)
+        finally:
+            self._suspend_summary = False
+        self.summary_edit.textChanged.connect(self._on_summary_edited)
+        summary_box.addWidget(self.summary_edit)
+        layout.addLayout(summary_box)
+
         # --- destination ----------------------------------------------------
         dest = QHBoxLayout()
         dest.addWidget(QLabel("Deck:"))
         self.deck_combo = QComboBox()
-        for deck in sorted(mw.col.decks.all_names_and_ids(), key=lambda d: d.name):
-            self.deck_combo.addItem(deck.name, deck.id)
+        self._populate_decks()
         self._restore_deck()
         dest.addWidget(self.deck_combo, 2)
+
+        self.new_deck_btn = QPushButton("New deck…")
+        self.new_deck_btn.setToolTip("Create a new deck (or Course::Subdeck)")
+        self.new_deck_btn.clicked.connect(self._on_new_deck)
+        dest.addWidget(self.new_deck_btn)
 
         dest.addWidget(QLabel("Note type:"))
         self.notetype_combo = QComboBox()
@@ -295,18 +346,6 @@ class ReviewDialog(QDialog):
         )
         self.attach_check.toggled.connect(self._on_attach_all_toggled)
         dest.addWidget(self.attach_check)
-
-        self.summary_check = QCheckBox("Attach page summary")
-        self.summary_check.setToolTip(
-            "Add each page's summary to the cards from that page, in a collapsible "
-            "“Page summary” section on the back."
-        )
-        has_any_summary = any(p.summary for p in self.pages)
-        self.summary_check.setEnabled(has_any_summary)
-        self.summary_check.setChecked(
-            has_any_summary and bool(self.config.get("attach_page_summary", True))
-        )
-        dest.addWidget(self.summary_check)
 
         layout.addLayout(dest)
 
@@ -346,6 +385,10 @@ class ReviewDialog(QDialog):
                 )
             )
 
+    def _fallback_overall_summary(self) -> str:
+        parts = [p.summary.strip() for p in self.pages if p.summary.strip()]
+        return "\n\n".join(parts)
+
     def _build_page_panel(self) -> QWidget:
         panel = QWidget()
         box = QVBoxLayout(panel)
@@ -358,14 +401,77 @@ class ReviewDialog(QDialog):
             self.page_combo.addItem(page.source.display_name)
         self.page_combo.currentIndexChanged.connect(self._show_page)
         top.addWidget(self.page_combo, 1)
+
+        self.picture_mode_btn = QToolButton()
+        self.picture_mode_btn.setText("Picture")
+        self.picture_mode_btn.setCheckable(True)
+        self.text_mode_btn = QToolButton()
+        self.text_mode_btn.setText("Text")
+        self.text_mode_btn.setCheckable(True)
+
+        self.view_group = QButtonGroup(panel)
+        self.view_group.setExclusive(True)
+        self.view_group.addButton(self.picture_mode_btn, 0)
+        self.view_group.addButton(self.text_mode_btn, 1)
+        self.picture_mode_btn.setChecked(True)
+        self.view_group.idToggled.connect(self._on_view_mode_changed)
+        top.addWidget(self.picture_mode_btn)
+        top.addWidget(self.text_mode_btn)
         box.addLayout(top)
 
-        box.addWidget(QLabel("Summary — added to every card from this page:"))
-        self.summary_edit = QPlainTextEdit()
-        self.summary_edit.setPlaceholderText("No summary for this page.")
-        self.summary_edit.setMaximumHeight(90)
-        self.summary_edit.textChanged.connect(self._on_summary_edited)
-        box.addWidget(self.summary_edit)
+        self.picture_toolbar = QWidget()
+        pic_bar = QHBoxLayout(self.picture_toolbar)
+        pic_bar.setContentsMargins(0, 0, 0, 0)
+        self.underline_tool_btn = QToolButton()
+        self.underline_tool_btn.setText("Underline")
+        self.underline_tool_btn.setToolTip(
+            "Click an existing underline to view its card, or drag across text/"
+            "diagrams on the picture to create a new card."
+        )
+        self.underline_tool_btn.setCheckable(True)
+        self.pan_tool_btn = QToolButton()
+        self.pan_tool_btn.setText("Pan")
+        self.pan_tool_btn.setToolTip("Drag to pan around a zoomed-in picture.")
+        self.pan_tool_btn.setCheckable(True)
+
+        tool_group = QButtonGroup(self.picture_toolbar)
+        tool_group.setExclusive(True)
+        tool_group.addButton(self.underline_tool_btn)
+        tool_group.addButton(self.pan_tool_btn)
+        self.underline_tool_btn.setChecked(True)
+        self.underline_tool_btn.toggled.connect(
+            lambda checked: checked and self.picture_view.set_interaction_mode("underline")
+        )
+        self.pan_tool_btn.toggled.connect(
+            lambda checked: checked and self.picture_view.set_interaction_mode("pan")
+        )
+        pic_bar.addWidget(self.underline_tool_btn)
+        pic_bar.addWidget(self.pan_tool_btn)
+        pic_bar.addStretch(1)
+
+        zoom_out_btn = QToolButton()
+        zoom_out_btn.setText("−")
+        zoom_out_btn.setToolTip("Zoom out")
+        zoom_fit_btn = QToolButton()
+        zoom_fit_btn.setText("Fit")
+        zoom_fit_btn.setToolTip("Fit picture to window")
+        zoom_in_btn = QToolButton()
+        zoom_in_btn.setText("+")
+        zoom_in_btn.setToolTip("Zoom in (or Ctrl+Scroll)")
+        pic_bar.addWidget(zoom_out_btn)
+        pic_bar.addWidget(zoom_fit_btn)
+        pic_bar.addWidget(zoom_in_btn)
+        box.addWidget(self.picture_toolbar)
+
+        self.page_stack = QStackedWidget()
+        self.picture_view = PicturePageView()
+        self.picture_view.card_clicked.connect(self._on_picture_card_clicked)
+        self.picture_view.card_remove_requested.connect(self._remove_card)
+        self.picture_view.region_marked.connect(self._on_picture_region_marked)
+        zoom_out_btn.clicked.connect(self.picture_view.zoom_out)
+        zoom_fit_btn.clicked.connect(self.picture_view.fit_to_view)
+        zoom_in_btn.clicked.connect(self.picture_view.zoom_in)
+        self.page_stack.addWidget(self.picture_view)
 
         self.page_view = QTextBrowser()
         # Links here are cards, not URLs: handle the click, never navigate.
@@ -375,18 +481,13 @@ class ReviewDialog(QDialog):
         self.page_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.page_view.customContextMenuRequested.connect(self._on_page_context_menu)
         self.page_view.selectionChanged.connect(self._sync_page_buttons)
-        box.addWidget(self.page_view, 1)
+        self.page_stack.addWidget(self.page_view)
+        box.addWidget(self.page_stack, 1)
 
-        legend = QLabel(
-            f"<span style='color:{EXACT_COLOR};text-decoration:underline'>Underlined"
-            "</span> answers are word for word from the page; "
-            f"<span style='color:{QUOTE_COLOR};text-decoration:underline'>underlined"
-            "</span> passages are where an answer not printed on the page came from. "
-            "Click one to see its card, or select text to make a new card."
-        )
-        legend.setWordWrap(True)
-        legend.setStyleSheet("font-size: 11px;")
-        box.addWidget(legend)
+        self.page_legend = QLabel()
+        self.page_legend.setWordWrap(True)
+        self.page_legend.setStyleSheet("font-size: 11px;")
+        box.addWidget(self.page_legend)
 
         actions = QHBoxLayout()
         self.new_card_btn = QPushButton("New card from selection…")
@@ -406,7 +507,40 @@ class ReviewDialog(QDialog):
         self.page_status.setWordWrap(True)
         self.page_status.setStyleSheet("color: gray; font-size: 11px;")
         box.addWidget(self.page_status)
+        self._update_view_mode_ui()
         return panel
+
+    def _is_picture_mode(self) -> bool:
+        return hasattr(self, "page_stack") and self.page_stack.currentIndex() == 0
+
+    def _on_view_mode_changed(self, button_id: int, checked: bool) -> None:
+        if not checked:
+            return
+        self.page_stack.setCurrentIndex(button_id)
+        self._update_view_mode_ui()
+        self._render_page(keep_scroll=True)
+
+    def _update_view_mode_ui(self) -> None:
+        picture_mode = self._is_picture_mode()
+        self.picture_toolbar.setVisible(picture_mode)
+        self.new_card_btn.setVisible(not picture_mode)
+        if picture_mode:
+            self.page_legend.setText(
+                f"<span style='color:{EXACT_COLOR};text-decoration:underline'>Underlined"
+                "</span> answers are word for word on the photo; "
+                f"<span style='color:{QUOTE_COLOR};text-decoration:underline'>underlined"
+                "</span> passages are where a paraphrased answer came from. "
+                "Click an underline to see its card, right-click to remove, or drag "
+                "across the picture to underline and create a new card."
+            )
+        else:
+            self.page_legend.setText(
+                f"<span style='color:{EXACT_COLOR};text-decoration:underline'>Underlined"
+                "</span> answers are word for word from the page; "
+                f"<span style='color:{QUOTE_COLOR};text-decoration:underline'>underlined"
+                "</span> passages are where an answer not printed on the page came from. "
+                "Click one to see its card, or select text to make a new card."
+            )
 
     def _page_index(self, row: int) -> int | None:
         source = self.card_sources[row]
@@ -433,6 +567,8 @@ class ReviewDialog(QDialog):
     def _show_page(self, index: int) -> None:
         if not (0 <= index < len(self.pages)):
             self.page_view.setHtml("<p style='color:gray'><i>No pages.</i></p>")
+            self.picture_view.set_image(b"")
+            self._loaded_picture_page = -1
             self._sync_page_buttons()
             return
         self._current_page = index
@@ -440,17 +576,41 @@ class ReviewDialog(QDialog):
             self.page_combo.blockSignals(True)
             self.page_combo.setCurrentIndex(index)
             self.page_combo.blockSignals(False)
-        self._suspend_summary = True
-        try:
-            self.summary_edit.setPlainText(self.pages[index].summary)
-        finally:
-            self._suspend_summary = False
+
+        page = self.pages[index]
+        has_image = bool(page.source.data)
+        self.picture_mode_btn.setEnabled(has_image)
+        if has_image:
+            if self._loaded_picture_page != index:
+                self.picture_view.set_image(page.source.data)
+                self._loaded_picture_page = index
+        else:
+            self.picture_view.set_image(b"")
+            self._loaded_picture_page = -1
+            if self._is_picture_mode():
+                self.text_mode_btn.setChecked(True)
+
         self._render_page(keep_scroll=False)
 
     def _on_summary_edited(self) -> None:
-        if self._suspend_summary or not self.pages:
+        if self._suspend_summary:
             return
-        self.pages[self._current_page].summary = self.summary_edit.toPlainText().strip()
+        self._summary_edited = True
+        has_text = bool(self.summary_edit.toPlainText().strip())
+        if hasattr(self, "summary_check"):
+            self.summary_check.setEnabled(has_text)
+            if has_text and not self.summary_check.isChecked():
+                self.summary_check.setChecked(
+                    bool(self.config.get("attach_deck_summary", True))
+                )
+
+    def _card_is_exact(self, row: int) -> bool:
+        anchor = self._anchors[row]
+        if anchor is not None:
+            return anchor.exact
+        back_item = self.table.item(row, COL_BACK)
+        back = back_item.text() if back_item else self.cards[row].back
+        return is_exact_match(back, self.cards[row].source_quote)
 
     def _render_page(self, keep_scroll: bool = True) -> None:
         """Redraw the current page from the table's state."""
@@ -463,41 +623,64 @@ class ReviewDialog(QDialog):
             if self._page_index(r) == self._current_page
         ]
         ticked = [r for r in rows if self._is_checked(r)]
+        active = self.table.currentRow()
 
+        # Picture view overlays
+        box_anchors = {
+            r: (self.cards[r].boxes, self._card_is_exact(r))
+            for r in ticked
+            if self.cards[r].boxes
+        }
+        if page.source.data:
+            self.picture_view.set_anchors(box_anchors, active_row=active)
+
+        # Text transcript view
+        anchors = {r: self._anchors[r] for r in ticked if self._anchors[r] is not None}
         if not page.transcript:
             self.page_view.setHtml(_NO_TRANSCRIPT)
+        else:
+            palette = self.page_view.palette()
+            markup = render_page(
+                page.transcript,
+                anchors,
+                active=active,
+                active_bg=palette.highlight().color().name(),
+                active_fg=palette.highlightedText().color().name(),
+            )
+            bar = self.page_view.verticalScrollBar()
+            position = bar.value()
+            self.page_view.setHtml(markup)
+            if keep_scroll:
+                bar.setValue(position)
+
+        if self._is_picture_mode():
+            status = f"{len(box_anchors)} card(s) underlined on this picture."
+            missing = len(ticked) - len(box_anchors)
+            if missing:
+                status += (
+                    f" {missing} selected card(s) have no picture coordinates "
+                    "— they are still in the table and will be added."
+                )
+            self.page_status.setText(status)
+        elif not page.transcript:
             self.page_status.setText(
                 f"{len(ticked)} of {len(rows)} card(s) from this page selected."
             )
-            self._sync_page_buttons()
-            return
-
-        anchors = {r: self._anchors[r] for r in ticked if self._anchors[r] is not None}
-        palette = self.page_view.palette()
-        markup = render_page(
-            page.transcript,
-            anchors,
-            active=self.table.currentRow(),
-            active_bg=palette.highlight().color().name(),
-            active_fg=palette.highlightedText().color().name(),
-        )
-        bar = self.page_view.verticalScrollBar()
-        position = bar.value()
-        self.page_view.setHtml(markup)
-        if keep_scroll:
-            bar.setValue(position)
-
-        status = f"{len(anchors)} card(s) underlined on this page."
-        missing = len(ticked) - len(anchors)
-        if missing:
-            status += (
-                f" {missing} selected card(s) could not be matched to the text "
-                "— they are still in the table and will be added."
-            )
-        self.page_status.setText(status)
+        else:
+            status = f"{len(anchors)} card(s) underlined on this page."
+            missing = len(ticked) - len(anchors)
+            if missing:
+                status += (
+                    f" {missing} selected card(s) could not be matched to the text "
+                    "— they are still in the table and will be added."
+                )
+            self.page_status.setText(status)
         self._sync_page_buttons()
 
     def _scroll_page_to(self, row: int) -> None:
+        if self._is_picture_mode():
+            self.picture_view.scroll_to_card(row)
+            return
         anchor = self._anchors[row]
         if anchor is None:
             return
@@ -515,6 +698,74 @@ class ReviewDialog(QDialog):
         self.new_card_btn.setEnabled(has_text and self.page_view.textCursor().hasSelection())
         row = self.table.currentRow() if hasattr(self, "table") else -1
         self.remove_card_btn.setEnabled(row >= 0 and self._is_checked(row))
+
+    def _on_picture_card_clicked(self, row: int) -> None:
+        if not (0 <= row < self.table.rowCount()):
+            return
+        self._row_from_page = True
+        try:
+            self.table.setCurrentCell(row, COL_FRONT)
+            self.table.scrollToItem(self.table.item(row, COL_FRONT))
+        finally:
+            self._row_from_page = False
+        self._render_page()
+
+    def _on_picture_region_marked(self, box: TextBox, is_line: bool) -> None:
+        if not self.pages:
+            self.picture_view.clear_pending_mark()
+            return
+        page = self.pages[self._current_page]
+        if not page.source.data:
+            self.picture_view.clear_pending_mark()
+            return
+
+        can_generate = (self.config.get("backend") or "gemini_direct") == "gemini_direct"
+        entered = ask_new_card_from_image(
+            page.source.data,
+            box,
+            is_line=is_line,
+            can_generate=can_generate,
+            parent=self,
+        )
+        if entered is None:
+            self.picture_view.clear_pending_mark()
+            return
+
+        question, answer = entered
+        source = page.source
+        if question and answer:
+            self.picture_view.clear_pending_mark()
+            card = Card(
+                front=question,
+                back=answer,
+                source_quote=answer,
+                boxes=[box],
+            )
+            self._add_user_card(card, source, near=None)
+            return
+
+        hint = self.deck_combo.currentText() or self.deck_hint
+
+        def on_card_ready(card: Card) -> None:
+            self.picture_view.clear_pending_mark()
+            if not card.boxes:
+                card = replace(card, boxes=[box])
+            self._add_user_card(card, source, near=None)
+
+        try:
+            write_card_from_image_in_background(
+                source,
+                box,
+                is_line=is_line,
+                deck_hint=hint,
+                question_hint=question,
+                on_done=on_card_ready,
+                on_error=self.picture_view.clear_pending_mark,
+                parent=self,
+            )
+        except Photo2CardsError as exc:
+            self.picture_view.clear_pending_mark()
+            showWarning(str(exc), parent=self, title="Photo to Flashcards")
 
     def _on_anchor_clicked(self, url) -> None:
         row = card_id_from_href(url.toString())
@@ -595,7 +846,7 @@ class ReviewDialog(QDialog):
         except Photo2CardsError as exc:
             showWarning(str(exc), parent=self, title="Photo to Flashcards")
 
-    def _add_user_card(self, card: Card, source: SourceImage, near: int) -> None:
+    def _add_user_card(self, card: Card, source: SourceImage, near: int | None) -> None:
         key = identity(card)
         for row, existing in enumerate(self.cards):
             if identity(existing) == key:
@@ -634,6 +885,33 @@ class ReviewDialog(QDialog):
         return row
 
     # ------------------------------------------------------------------ #
+
+    def _populate_decks(self) -> None:
+        self.deck_combo.blockSignals(True)
+        try:
+            self.deck_combo.clear()
+            for deck in sorted(mw.col.decks.all_names_and_ids(), key=lambda d: d.name):
+                self.deck_combo.addItem(deck.name, deck.id)
+        finally:
+            self.deck_combo.blockSignals(False)
+
+    def _on_new_deck(self) -> None:
+        name, ok = QInputDialog.getText(
+            self,
+            "New deck",
+            "Deck name (use :: for subdecks, e.g. Biology::Lecture 1):",
+        )
+        if not ok:
+            return
+        cleaned = name.strip()
+        if not cleaned:
+            return
+        new_id = mw.col.decks.id(cleaned)
+        self._populate_decks()
+        idx = self.deck_combo.findData(new_id)
+        if idx >= 0:
+            self.deck_combo.setCurrentIndex(idx)
+        self._refresh_existing()
 
     def _restore_deck(self) -> None:
         saved = int(self.config.get("default_deck_id", 0))
@@ -678,11 +956,15 @@ class ReviewDialog(QDialog):
                 f"</div>"
             )
         placement = ""
-        if self._page_index(row) is not None and self._anchors[row] is None:
+        if (
+            self._page_index(row) is not None
+            and self._anchors[row] is None
+            and not card.boxes
+        ):
             placement = (
                 "<div style='color:#888;font-size:11px;margin-top:4px'>"
                 "Not underlined: neither the answer nor its source text could be "
-                "found in this page's transcription.</div>"
+                "found on this page.</div>"
             )
         self.quote_view.setHtml(
             f"<div style='color:#888;font-size:11px'>From {html.escape(origin)}</div>"
@@ -756,7 +1038,9 @@ class ReviewDialog(QDialog):
 
         hint = self.deck_combo.currentText() or self.deck_hint
 
-        def on_done(retried_results: list[GenerationResult]) -> None:
+        def on_done(
+            retried_results: list[GenerationResult], _overall_summary: str = ""
+        ) -> None:
             self._handle_retry_results(retried_results)
 
         generate_in_background(to_retry, hint, on_done, parent=self)
@@ -784,9 +1068,32 @@ class ReviewDialog(QDialog):
         self._register_pages(retried_results)
         for page in self.pages[known_pages:]:
             self.page_combo.addItem(page.source.display_name)
-        if not self.summary_check.isEnabled() and any(p.summary for p in self.pages):
-            self.summary_check.setEnabled(True)
-            self.summary_check.setChecked(bool(self.config.get("attach_page_summary", True)))
+        if not self._summary_edited and any(p.summary for p in self.pages):
+            hint = self.deck_combo.currentText() or self.deck_hint
+            pairs = [
+                (p.source.display_name, p.summary)
+                for p in self.pages
+                if p.summary.strip()
+            ]
+            if pairs:
+                def on_summary_ready(text: str) -> None:
+                    if not self._summary_edited and text.strip():
+                        self._suspend_summary = True
+                        try:
+                            self.summary_edit.setPlainText(text.strip())
+                        finally:
+                            self._suspend_summary = False
+                        self.summary_check.setEnabled(True)
+                        self.summary_check.setChecked(
+                            bool(self.config.get("attach_deck_summary", True))
+                        )
+
+                try:
+                    summarize_batch_in_background(
+                        pairs, hint, on_summary_ready, parent=self
+                    )
+                except Photo2CardsError:
+                    on_summary_ready(self._fallback_overall_summary())
         if known_pages == 0 and self.pages:
             self._show_page(0)
 
@@ -811,11 +1118,19 @@ class ReviewDialog(QDialog):
                     and card.source_quote != existing_card.source_quote
                 ):
                     self.cards[idx] = replace(
-                        existing_card, source_quote=card.source_quote
+                        existing_card,
+                        source_quote=card.source_quote,
+                        boxes=list(card.boxes),
                     )
                     self.card_sources[idx] = source
                     self._near[idx] = None
                     self._compute_anchor(idx)
+                elif (
+                    not existing_card.boxes
+                    and card.boxes
+                    and source is self.card_sources[idx]
+                ):
+                    self.cards[idx] = replace(existing_card, boxes=list(card.boxes))
                 merged_tags = list(self.cards[idx].tags) + [
                     t for t in card.tags if t not in self.cards[idx].tags
                 ]
@@ -1089,13 +1404,7 @@ class ReviewDialog(QDialog):
 
     # --- adding --------------------------------------------------------- #
 
-    def _page_summary(self, row: int) -> str:
-        index = self._page_index(row)
-        return self.pages[index].summary if index is not None else ""
-
-    def _collect(
-        self, rows: list[int], attach_summary: bool = False
-    ) -> list[tuple[Card, SourceImage | None]]:
+    def _collect(self, rows: list[int]) -> list[tuple[Card, SourceImage | None]]:
         """Read edited values back out of the table."""
         return [
             (
@@ -1109,7 +1418,7 @@ class ReviewDialog(QDialog):
                     # it comes from the original card rather than a cell.
                     source_quote=self.cards[row].source_quote,
                     explanation=self.cards[row].explanation,
-                    page_summary=self._page_summary(row) if attach_summary else "",
+                    boxes=list(self.cards[row].boxes),
                 ),
                 self.card_sources[row]
                 if self.table.item(row, COL_PHOTO)
@@ -1174,8 +1483,7 @@ class ReviewDialog(QDialog):
         return adds, updates, conflicts, unchanged
 
     def _add(self) -> None:
-        attach_summary = self.summary_check.isEnabled() and self.summary_check.isChecked()
-        collected = self._collect(self._checked_rows(), attach_summary)
+        collected = self._collect(self._checked_rows())
         if not collected:
             return
 
@@ -1184,10 +1492,16 @@ class ReviewDialog(QDialog):
         extra_tags = list(self.config.get("extra_tags") or [])
         attach_quote = bool(self.config.get("attach_source_quote", True))
         attach_image = any(source is not None for _, source in collected)
+        summary_text = self.summary_edit.toPlainText().strip()
+        save_deck_summary = (
+            self.summary_check.isEnabled()
+            and self.summary_check.isChecked()
+            and bool(summary_text)
+        )
 
         update_config(default_deck_id=deck_id, default_notetype=notetype)
         if self.summary_check.isEnabled():
-            update_config(attach_page_summary=self.summary_check.isChecked())
+            update_config(attach_deck_summary=self.summary_check.isChecked())
 
         adds, updates, conflicts, skipped = self._partition(
             collected, deck_id, notetype, attach_quote
@@ -1229,12 +1543,17 @@ class ReviewDialog(QDialog):
             parent=self,
             attach_quote=attach_quote,
             attach_image=attach_image,
-            attach_summary=attach_summary,
+            deck_summary=summary_text if save_deck_summary else "",
+            deck_summary_sources=[p.source.display_name for p in self.pages],
         )
 
 
 def show_review(
-    results: list[GenerationResult], parent=None, *, deck_hint: str = ""
+    results: list[GenerationResult],
+    parent=None,
+    *,
+    deck_hint: str = "",
+    overall_summary: str = "",
 ) -> None:
     """Open the review dialog, or explain why there's nothing to review."""
     if not results:
@@ -1248,9 +1567,17 @@ def show_review(
             to_retry = prompt_retry_failed(failures, parent=parent or mw)
             if to_retry:
 
-                def on_retry_done(retried_results: list[GenerationResult]) -> None:
+                def on_retry_done(
+                    retried_results: list[GenerationResult],
+                    retried_summary: str = "",
+                ) -> None:
                     merged = merge_results(results, retried_results)
-                    show_review(merged, parent=parent, deck_hint=deck_hint)
+                    show_review(
+                        merged,
+                        parent=parent,
+                        deck_hint=deck_hint,
+                        overall_summary=retried_summary or overall_summary,
+                    )
 
                 generate_in_background(
                     to_retry, deck_hint, on_retry_done, parent=parent or mw
@@ -1265,4 +1592,9 @@ def show_review(
         )
         return
 
-    ReviewDialog(results, parent, deck_hint=deck_hint).exec()
+    ReviewDialog(
+        results,
+        parent,
+        deck_hint=deck_hint,
+        overall_summary=overall_summary,
+    ).exec()
