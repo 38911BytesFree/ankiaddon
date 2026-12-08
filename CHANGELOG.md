@@ -3,6 +3,21 @@
 Notable changes per release. Versions match `human_version` in
 `src/photo2cards/manifest.json` and the git tag.
 
+## v0.7.1 — 2026-12-08
+
+Fixed LaTeX math rendering across generated flashcards, deck summaries, and Card Chat.
+
+### Fixed
+- **Anki MathJax formatting on flashcards.** Updated card generation prompts to
+  use Anki's `\(...\)` / `\[...\]` MathJax delimiters instead of `$...$` / `$$...$$`,
+  and added automatic `$...$` / `$$...$$` to `\(...\)` / `\[...\]` conversion
+  (preserving currency amounts and escaped `\$`) when parsing cards, checking
+  duplicates, and writing notes.
+- **Readable math in non-MathJax views.** Converted LaTeX math expressions to
+  clean Unicode / HTML in deck summaries (Deck Overview does not load MathJax),
+  Card Chat (`QTextBrowser`), the Card Chat header preview, and the review
+  dialog's card detail preview.
+
 ## v0.7.0 — 2026-12-04
 
 Added interactive on-picture underlining in the review dialog and moved batch
