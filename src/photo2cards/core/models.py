@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .mathfmt import dollars_to_mathjax
+
 
 @dataclass(frozen=True)
 class TextBox:
@@ -72,11 +74,11 @@ class Card:
                     boxes.append(box)
 
         return cls(
-            front=_get_str("front"),
-            back=_get_str("back"),
+            front=dollars_to_mathjax(_get_str("front")),
+            back=dollars_to_mathjax(_get_str("back")),
             tags=tags,
-            source_quote=_get_str("source_quote"),
-            explanation=_get_str("explanation"),
+            source_quote=dollars_to_mathjax(_get_str("source_quote")),
+            explanation=dollars_to_mathjax(_get_str("explanation")),
             boxes=boxes,
         )
 

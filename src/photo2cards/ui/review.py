@@ -65,6 +65,11 @@ from ..core.anchors import (
 )
 from ..core.dedupe import collapse_identical, group_by_front, identity, normalize
 from ..core.errors import Photo2CardsError
+from ..core.mathfmt import (
+    dollars_to_mathjax,
+    latex_to_readable_html,
+    latex_to_readable_text,
+)
 from ..core.models import Card, GenerationResult, SourceImage, TextBox, merge_results
 from ..core.render import split_back_field
 from .dupes import Conflict, resolve_duplicates
@@ -167,7 +172,7 @@ class ReviewDialog(QDialog):
         self._row_from_page = False
         self._suspend_summary = False
         self._summary_edited = False
-        self._overall_summary = (
+        self._overall_summary = latex_to_readable_text(
             overall_summary.strip() or self._fallback_overall_summary()
         )
 
@@ -387,7 +392,7 @@ class ReviewDialog(QDialog):
 
     def _fallback_overall_summary(self) -> str:
         parts = [p.summary.strip() for p in self.pages if p.summary.strip()]
-        return "\n\n".join(parts)
+        return latex_to_readable_text("\n\n".join(parts))
 
     def _build_page_panel(self) -> QWidget:
         panel = QWidget()
@@ -945,14 +950,14 @@ class ReviewDialog(QDialog):
         front = front_item.text() if front_item else card.front
         back = back_item.text() if back_item else card.back
         if card.source_quote:
-            quote_body = html.escape(card.source_quote)
+            quote_body = latex_to_readable_html(card.source_quote)
         else:
             quote_body = "<i>(no source text recorded)</i>"
         explanation_html = ""
         if card.explanation:
             explanation_html = (
                 f"<div style='margin-top:6px;margin-bottom:6px;font-size:12px'>"
-                f"<b>Explanation:</b> {html.escape(card.explanation)}"
+                f"<b>Explanation:</b> {latex_to_readable_html(card.explanation)}"
                 f"</div>"
             )
         placement = ""
@@ -968,8 +973,8 @@ class ReviewDialog(QDialog):
             )
         self.quote_view.setHtml(
             f"<div style='color:#888;font-size:11px'>From {html.escape(origin)}</div>"
-            f"<div style='margin-top:6px'><b>Q:</b> {html.escape(front)}</div>"
-            f"<div style='margin-top:2px'><b>A:</b> {html.escape(back)}</div>"
+            f"<div style='margin-top:6px'><b>Q:</b> {latex_to_readable_html(front)}</div>"
+            f"<div style='margin-top:2px'><b>A:</b> {latex_to_readable_html(back)}</div>"
             f"{explanation_html}"
             f"<blockquote>{quote_body}</blockquote>"
             f"{placement}"
@@ -1409,8 +1414,8 @@ class ReviewDialog(QDialog):
         return [
             (
                 Card(
-                    front=self.table.item(row, COL_FRONT).text().strip(),
-                    back=self.table.item(row, COL_BACK).text().strip(),
+                    front=dollars_to_mathjax(self.table.item(row, COL_FRONT).text().strip()),
+                    back=dollars_to_mathjax(self.table.item(row, COL_BACK).text().strip()),
                     tags=[
                         t for t in self.table.item(row, COL_TAGS).text().split() if t
                     ],

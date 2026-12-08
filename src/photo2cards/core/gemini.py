@@ -27,6 +27,7 @@ from .errors import (
     RecitationError,
     ResponseFormatError,
 )
+from .mathfmt import dollars_to_mathjax, latex_to_readable_text
 from .models import Card, CardContext, ChatMessage, PageReading, SourceImage, TextBox
 from .prompts import (
     BATCH_SUMMARY_SCHEMA,
@@ -538,8 +539,8 @@ def parse_page(text: str) -> PageReading:
 
     return PageReading(
         cards=[c for c in cards if c.is_usable()],
-        transcript=_text("transcript"),
-        summary=_text("summary"),
+        transcript=dollars_to_mathjax(_text("transcript")),
+        summary=latex_to_readable_text(_text("summary")),
     )
 
 
@@ -573,7 +574,7 @@ def parse_batch_summary(text: str) -> str:
     """Parse a synthesized overall summary reply."""
     data = _load_object(text)
     val = data.get("summary")
-    return val.strip() if isinstance(val, str) else ""
+    return latex_to_readable_text(val.strip()) if isinstance(val, str) else ""
 
 
 class GeminiProvider:

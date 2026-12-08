@@ -11,6 +11,11 @@ import html
 import re
 from urllib.parse import unquote
 
+from .mathfmt import (
+    latex_to_readable_text,
+    render_math_fragment_html,
+    split_math_segments,
+)
 from .models import CardContext, ChatMessage, SourceImage
 from .prompts import DEFAULT_LEVEL, _level
 
@@ -37,7 +42,9 @@ they are currently reviewing in Anki.
 Guidelines:
 - Be direct and helpful. Focus on the underlying concept, reasoning, or clarification \
 the student is asking for.
-- Write formulas and notation clearly in readable text.
+- Write formulas and mathematical notation in plain readable Unicode text (e.g. \
+`0° < C < 180°`, `sin C = √3 / 2`, `a² + b² = c²`, `×`, `÷`, `≤`, `≥`, `±`, `π`, `θ`) — \
+do not use `$...$`, `$$...$$`, `\\(...\\)`, or LaTeX commands such as `\\frac` or `\\circ`.
 - If images from the card are attached, refer to them when relevant.
 - Keep answers reasonably concise unless the student asks for a detailed breakdown.
 """
@@ -106,9 +113,9 @@ def format_card_preview(context: CardContext | None, max_len: int = 80) -> str:
     """One-line summary of the active card for the chat header."""
     if context is None:
         return "No card open"
-    front = clean_card_html(context.question_html)
+    front = latex_to_readable_text(clean_card_html(context.question_html))
     if not front and context.fields:
-        front = clean_card_html(context.fields[0][1])
+        front = latex_to_readable_text(clean_card_html(context.fields[0][1]))
     single_line = re.sub(r"\s+", " ", front).strip() or "(Empty card)"
     if len(single_line) > max_len:
         single_line = single_line[: max_len - 1].rstrip() + "…"
@@ -221,23 +228,77 @@ def build_chat_contents(
     return contents
 
 
-def _format_inline_markdown(escaped: str) -> str:
-    """Format inline code, bold, and italic on already HTML-escaped text."""
+def _format_inline_markdown(raw: str) -> str:
+    """Format inline code, LaTeX math, bold, and italic from raw text into safe HTML."""
     code_tokens: list[str] = []
+    math_tokens: list[str] = []
 
     def _stash_code(match: re.Match[str]) -> str:
         code_tokens.append(
             "<code style='background-color:rgba(128,128,128,0.18); "
-            f"padding:1px 4px; border-radius:3px;'>{match.group(1)}</code>"
+            f"padding:1px 4px; border-radius:3px;'>{html.escape(match.group(1))}</code>"
         )
         return f"\x00CODE{len(code_tokens) - 1}\x00"
 
-    text = re.sub(r"`([^`]+)`", _stash_code, escaped)
+    stashed = re.sub(r"`([^`]+)`", _stash_code, raw)
+
+    parts: list[str] = []
+    for kind, content in split_math_segments(stashed):
+        if kind == "text":
+            parts.append(html.escape(content))
+        else:
+            math_tokens.append(render_math_fragment_html(content))
+            parts.append(f"\x00MATH{len(math_tokens) - 1}\x00")
+
+    text = "".join(parts)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<i>\1</i>", text)
+    for idx, snippet in enumerate(math_tokens):
+        text = text.replace(f"\x00MATH{idx}\x00", snippet)
     for idx, snippet in enumerate(code_tokens):
         text = text.replace(f"\x00CODE{idx}\x00", snippet)
     return text
+
+
+def _try_display_math_block(lines: list[str], start: int) -> tuple[str, int] | None:
+    """Consume a standalone `$$...$$` or `\\[...\\]` block if closed before EOF."""
+    stripped = lines[start].strip()
+    if stripped.startswith("$$"):
+        open_delim, close_delim = "$$", "$$"
+    elif stripped.startswith("\\["):
+        open_delim, close_delim = "\\[", "\\]"
+    else:
+        return None
+
+    def _display_block(inner_tex: str, next_idx: int) -> tuple[str, int]:
+        rendered = render_math_fragment_html(inner_tex)
+        return f"<p style='margin:4px 0 4px 12px;'>{rendered}</p>", next_idx
+
+    after_open = stripped[len(open_delim) :]
+    if close_delim in after_open:
+        close_idx = after_open.find(close_delim)
+        trailing = after_open[close_idx + len(close_delim) :].strip()
+        if not trailing:
+            inner = after_open[:close_idx].strip()
+            if inner:
+                return _display_block(inner, start + 1)
+        return None
+
+    inner_lines = [after_open] if after_open.strip() else []
+    j = start + 1
+    while j < len(lines):
+        cur = lines[j].strip()
+        if cur.endswith(close_delim):
+            before_close = cur[: -len(close_delim)].strip()
+            if before_close:
+                inner_lines.append(before_close)
+            inner = " ".join(inner_lines).strip()
+            if not inner:
+                return None
+            return _display_block(inner, j + 1)
+        inner_lines.append(cur)
+        j += 1
+    return None
 
 
 def markdown_to_html(text: str) -> str:
@@ -268,11 +329,17 @@ def markdown_to_html(text: str) -> str:
             )
             continue
 
+        display_block = _try_display_math_block(lines, i)
+        if display_block is not None:
+            html_block, i = display_block
+            blocks.append(html_block)
+            continue
+
         if re.match(r"^[-*]\s+", stripped):
             items: list[str] = []
             while i < len(lines) and re.match(r"^\s*[-*]\s+", lines[i]):
                 item_text = re.sub(r"^\s*[-*]\s+", "", lines[i])
-                items.append(f"<li>{_format_inline_markdown(html.escape(item_text))}</li>")
+                items.append(f"<li>{_format_inline_markdown(item_text)}</li>")
                 i += 1
             blocks.append("<ul style='margin:4px 0 4px 18px;'>" + "".join(items) + "</ul>")
             continue
@@ -281,14 +348,14 @@ def markdown_to_html(text: str) -> str:
             items = []
             while i < len(lines) and re.match(r"^\s*\d+\.\s+", lines[i]):
                 item_text = re.sub(r"^\s*\d+\.\s+", "", lines[i])
-                items.append(f"<li>{_format_inline_markdown(html.escape(item_text))}</li>")
+                items.append(f"<li>{_format_inline_markdown(item_text)}</li>")
                 i += 1
             blocks.append("<ol style='margin:4px 0 4px 18px;'>" + "".join(items) + "</ol>")
             continue
 
         heading_match = re.match(r"^(#{1,4})\s+(.+)$", stripped)
         if heading_match:
-            content = _format_inline_markdown(html.escape(heading_match.group(2)))
+            content = _format_inline_markdown(heading_match.group(2))
             blocks.append(f"<p style='margin:4px 0;'><b>{content}</b></p>")
             i += 1
             continue
@@ -307,9 +374,10 @@ def markdown_to_html(text: str) -> str:
                 or re.match(r"^[-*]\s+", cur_stripped)
                 or re.match(r"^\d+\.\s+", cur_stripped)
                 or re.match(r"^#{1,4}\s+", cur_stripped)
+                or _try_display_math_block(lines, i) is not None
             ):
                 break
-            para_lines.append(_format_inline_markdown(html.escape(cur)))
+            para_lines.append(_format_inline_markdown(cur))
             i += 1
         blocks.append("<p style='margin:4px 0;'>" + "<br>".join(para_lines) + "</p>")
 

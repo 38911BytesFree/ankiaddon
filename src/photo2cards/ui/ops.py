@@ -19,6 +19,7 @@ from aqt.operations import CollectionOp, QueryOp
 from ..core.dedupe import normalize, normalize_plain
 from ..core.errors import Photo2CardsError
 from ..core.imaging import annotate_image_region, load_image_file
+from ..core.mathfmt import dollars_to_mathjax
 from ..core.models import (
     Card,
     CardContext,
@@ -351,7 +352,7 @@ def find_duplicate_note_ids(front: str, deck_id: int, notetype_name: str) -> lis
     superset and `normalize` is the arbiter, which also makes over-matching from
     a `*` in the text harmless.
     """
-    front = front.strip()
+    front = dollars_to_mathjax(front.strip())
     if not front:
         return []
 
@@ -453,7 +454,9 @@ def apply_review_op(
 
         for pending in adds:
             note = col.new_note(notetype)
-            note[front_field] = html.escape(pending.card.front.strip(), quote=False)
+            note[front_field] = html.escape(
+                dollars_to_mathjax(pending.card.front.strip()), quote=False
+            )
             note[back_field] = back_for(pending.card, pending.source)
             note.tags = sorted(set(pending.card.tags) | set(extra_tags))
             col.add_note(note, deck_id)

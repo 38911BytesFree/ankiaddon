@@ -85,7 +85,11 @@ the text is missed.
 - Preserve the source's own terminology and notation. Do not translate, and do not
   simplify technical terms into everyday words — the test will use the textbook's
   wording.
-- Write formulas and equations as plain readable text (e.g. "a^2 + b^2 = c^2").
+- For mathematical formulas, equations, fractions, roots, or symbols in `front`,
+  `back`, and `explanation`, use Anki MathJax delimiters `\\(...\\)` for inline math
+  and `\\[...\\]` for display equations (e.g. `\\(a^2 + b^2 = c^2\\)`,
+  `\\(\\frac{{\\sqrt{{3}}}}{{2}}\\)`). Never use `$...$` or `$$...$$` delimiters, because
+  Anki does not render dollar-sign math by default.
 - Skip page furniture: running headers, page numbers, exercise numbering,
   cross-references like "see chapter 4", copyright lines.
 - If part of the page is illegible, skip it silently. Never guess at words you
@@ -125,7 +129,9 @@ Use one box per line when the passage wraps across multiple lines.
 Two to four sentences on what this page teaches: its topic and its main points.
 The student reads this months later to recall the context a card came from, so
 name the topic plainly. Use only what the page says; add no outside facts. Write
-it in the language of the page.
+it in the language of the page. Write any math in plain readable Unicode (e.g.
+"0° < C < 180°", "sin C = √3 / 2", "a² + b² = c²") — never use `$...$` or
+LaTeX backslash commands.
 
 If the image contains no study material at all, return an empty cards array.
 """
@@ -289,6 +295,9 @@ it that the student underlined. The student wants to be tested on that passage.
 - Explanation: one or two sentences on why the answer is correct, or an empty
   string if the answer is self-explanatory.
 - Tags: 2 to 4 lowercase topic tags, underscores instead of spaces.
+- For mathematical formulas, equations, fractions, roots, or symbols, use Anki
+  MathJax delimiters `\\(...\\)` for inline math and `\\[...\\]` for display
+  equations. Never use `$...$` or `$$...$$`.
 """
 
 
@@ -339,6 +348,9 @@ wants to be tested on the content inside or directly above that red mark.
 - Explanation: one or two sentences on why the answer is correct, or "" if
   self-explanatory.
 - Tags: 2 to 4 lowercase topic tags, underscores instead of spaces.
+- For mathematical formulas, equations, fractions, roots, or symbols, use Anki
+  MathJax delimiters `\\(...\\)` for inline math and `\\[...\\]` for display
+  equations. Never use `$...$` or `$$...$$`.
 """
 
 
@@ -389,6 +401,8 @@ Synthesize them into a single cohesive summary of the whole uploaded material:
 - Merge overlapping points across pages without repeating page-by-page boilerplate.
 - Use only facts present in the page summaries; add no outside information.
 - Write in the language of the summaries.
+- Write any math in plain readable Unicode (e.g. "0° < C < 180°", "sin C = √3 / 2",
+  "a² + b² = c²") — never use `$...$` or LaTeX backslash commands.
 """
 
 

@@ -165,6 +165,33 @@ def test_markdown_to_html_escapes_html_and_formats_basic_markdown():
     assert "<pre" in rendered and "x = 1" in rendered
 
 
+def test_markdown_to_html_renders_latex_math_outside_code_and_preserves_code_dollars():
+    rendered = markdown_to_html(
+        "### ③ なぜ角度が2つあるのか？\n"
+        "三角形の内角の範囲（$0^\\circ < C < 180^\\circ$）で、"
+        "$\\sin C = \\frac{\\sqrt{3}}{2}$。\n"
+        "- **$C = 60^\\circ$** のとき：$a * b$ と $c * d$\n"
+        "- Inline code `$x$` stays literal.\n\n"
+        "$$\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$"
+    )
+    assert "0° &lt; C &lt; 180°" in rendered
+    assert "sin C = √3/2" in rendered
+    assert "<b>C = 60°</b>" in rendered
+    assert "<i>" not in rendered
+    assert ">$x$</code>" in rendered
+    assert "x = (-b ± √(b<sup>2</sup> - 4ac))/(2a)" in rendered
+
+
+def test_format_card_preview_renders_mathjax_as_readable_text():
+    ctx = CardContext(
+        card_id=1,
+        note_id=1,
+        question_html=r"Find \(\sin 60^\circ\) when \(0^\circ &lt; C &lt; 180^\circ\)",
+    )
+    preview = format_card_preview(ctx, max_len=100)
+    assert preview == "Find sin 60° when 0° < C < 180°"
+
+
 def test_gemini_provider_chat_sends_payload_and_returns_text(monkeypatch):
     captured = {}
 

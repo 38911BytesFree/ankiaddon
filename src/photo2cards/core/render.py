@@ -11,6 +11,8 @@ import html
 import re
 from datetime import date
 
+from .mathfmt import dollars_to_mathjax, latex_to_readable_text
+
 #: Inline styles, because the add-on writes into whatever note type the user
 #: picked and cannot rely on that type's stylesheet. `rgba` grey and `opacity`
 #: read acceptably on both light and dark card themes without knowing which.
@@ -50,24 +52,27 @@ def build_back_field(
     `<details>` disclosure so they do not clutter the card during review unless
     opened. The summary is escaped too, and its line breaks kept.
     """
-    parts = [html.escape(answer, quote=False)]
+    parts = [html.escape(dollars_to_mathjax(answer), quote=False)]
 
     if explanation.strip():
+        escaped_exp = html.escape(dollars_to_mathjax(explanation.strip()), quote=False)
         parts.append(
             f'<div style="{_EXPLANATION_STYLE}">'
-            f"<em>Explanation:</em> {html.escape(explanation.strip(), quote=False)}"
+            f"<em>Explanation:</em> {escaped_exp}"
             f"</div>"
         )
 
     if quote.strip():
         parts.append(
             f'<div style="{_QUOTE_STYLE}">'
-            f"&ldquo;{html.escape(quote.strip(), quote=False)}&rdquo;"
+            f"&ldquo;{html.escape(dollars_to_mathjax(quote.strip()), quote=False)}&rdquo;"
             f"</div>"
         )
 
     if summary.strip():
-        body = html.escape(summary.strip(), quote=False).replace("\n", "<br>")
+        body = html.escape(
+            latex_to_readable_text(summary.strip()), quote=False
+        ).replace("\n", "<br>")
         parts.append(
             f'<details style="{_DETAILS_STYLE}">'
             f'<summary style="{_SUMMARY_STYLE}">Page summary</summary>'
@@ -168,7 +173,7 @@ def format_deck_summary_section(
     source_names: list[str] | None = None,
 ) -> str:
     """Render an uploaded batch's overall summary as a dated collapsible block."""
-    cleaned = summary.strip()
+    cleaned = latex_to_readable_text(summary.strip())
     if not cleaned:
         return ""
     stamp = (date_str or date.today().isoformat()).strip()
